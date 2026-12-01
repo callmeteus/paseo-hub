@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { compileHubConfig, parseCompiledHubConfig } from "../../config/compiler.js";
 import type { NormalizedTelegramMessageEvent } from "./events.js";
 import { matchTelegramTriggers, readTelegramPromptBody } from "./match.js";
 import { createTelegramTriggerProvider } from "./provider.js";
@@ -137,4 +138,78 @@ describe("matchTelegramTriggers", () => {
   it("reads the prompt body without the mention token", () => {
     expect(readTelegramPromptBody(event(), "kevin_bot")).toBe("oi");
   });
+
+  it("does not match a telegram.message that misses every contains_any term", () => {
+    const compiled = telegramMessage({ contains_any: ["GATE-PROBE"] });
+    const plain = event({ type: "message", mentionedBot: false, content: "só um recado" });
+    expect(matchTelegramTriggers(compiled, plain, "kevin_bot")).toHaveLength(0);
+  });
+
+  it("matches a telegram.message that includes a contains_any term", () => {
+    const compiled = telegramMessage({ contains_any: ["GATE-PROBE"] });
+    const hit = event({
+      type: "message",
+      mentionedBot: false,
+      content: "veja GATE-PROBE agora",
+    });
+    expect(matchTelegramTriggers(compiled, hit, "kevin_bot")).toHaveLength(1);
+  });
+
+  it("keeps contains_any on a stored telegram trigger that was saved before regex", () => {
+    const compiled = telegramMessage({ contains_any: ["GATE-PROBE"] });
+    const stored = structuredClone(compiled);
+    Reflect.deleteProperty(stored.triggers[0]?.filters ?? {}, "regex");
+    expect(stored.triggers[0]?.filters?.regex).toBeUndefined();
+    const loaded = parseCompiledHubConfig(stored);
+    const plain = event({ type: "message", mentionedBot: false, content: "só um recado" });
+    const hit = event({
+      type: "message",
+      mentionedBot: false,
+      content: "veja GATE-PROBE agora",
+    });
+    expect(matchTelegramTriggers(loaded, plain, "kevin_bot")).toHaveLength(0);
+    expect(matchTelegramTriggers(loaded, hit, "kevin_bot")).toHaveLength(1);
+  });
+
+  it("treats contains as a case-sensitive prefix, the same way Slack does", () => {
+    const compiled = telegramMessage({ contains: "GATE" });
+    const prefixed = event({ type: "message", mentionedBot: false, content: "GATE agora" });
+    const later = event({ type: "message", mentionedBot: false, content: "veja GATE agora" });
+    const lower = event({ type: "message", mentionedBot: false, content: "gate agora" });
+    expect(matchTelegramTriggers(compiled, prefixed, "kevin_bot")).toHaveLength(1);
+    expect(matchTelegramTriggers(compiled, later, "kevin_bot")).toHaveLength(0);
+    expect(matchTelegramTriggers(compiled, lower, "kevin_bot")).toHaveLength(0);
+  });
+
+  it("treats pattern as a case-sensitive prefix", () => {
+    const compiled = telegramMessage({ pattern: "GATE" });
+    const prefixed = event({ type: "message", mentionedBot: false, content: "GATE agora" });
+    const lower = event({ type: "message", mentionedBot: false, content: "gate agora" });
+    expect(matchTelegramTriggers(compiled, prefixed, "kevin_bot")).toHaveLength(1);
+    expect(matchTelegramTriggers(compiled, lower, "kevin_bot")).toHaveLength(0);
+  });
 });
+
+function telegramMessage(filters: Record<string, unknown>) {
+  return compileHubConfig({
+    environments: [{ name: "runner", kind: "daemon", daemon: "runner", cwd: "/repo" }],
+    triggers: [
+      {
+        name: "probe",
+        on: "telegram.message",
+        max_runtime: "1h",
+        filters: { from_users: ["*"], ...filters },
+        steps: [
+          {
+            id: "run",
+            environment: "runner",
+            max_runtime: "10m",
+            idle_timeout: "1m",
+            agent: { provider: "codex", mode: "default" },
+            prompt: [{ text: "Read the message" }],
+          },
+        ],
+      },
+    ],
+  });
+}

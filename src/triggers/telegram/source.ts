@@ -122,10 +122,7 @@ async function handleTelegramCallback(
   options: CreateTelegramSourceOptions,
 ): Promise<void> {
   if (callback.data === undefined) return;
-  const choiceLabel = telegramChoiceLabelFromMarkup(
-    callback.message?.reply_markup,
-    callback.data,
-  );
+  const choiceLabel = telegramChoiceLabelFromMarkup(callback.message?.reply_markup, callback.data);
   const arrival = telegramChoiceArrival({ label: choiceLabel, value: callback.data });
   // Acknowledging the tap is cosmetic. A stale or replayed callback id must not
   // stop the choice from reaching the agent, but a real failure goes to the log.
@@ -189,11 +186,14 @@ function reportCodeFailure(error: unknown, operation: string, detail: string): v
     error instanceof Error && "code" in error && typeof error.code === "string"
       ? error.code
       : undefined;
-  reportFailure(new Error(`${operation} failed for ${detail}: ${code ?? "unknown"}`, { cause: error }), {
-    operation,
-    component: "triggers",
-    provider: "telegram",
-  });
+  reportFailure(
+    new Error(`${operation} failed for ${detail}: ${code ?? "unknown"}`, { cause: error }),
+    {
+      operation,
+      component: "triggers",
+      provider: "telegram",
+    },
+  );
 }
 
 async function dispatch(

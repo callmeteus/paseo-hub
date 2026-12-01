@@ -889,8 +889,46 @@ describe("workflow compiler", () => {
       /environment choice docker must be a daemon environment/iu,
     );
   });
+
+  it("rejects a text filter the event does not read", () => {
+    assert.throws(
+      () => compileHubConfig(withFilters("github.issue_comment", { contains_any: ["review"] })),
+      /github\.issue_comment does not read contains_any and would ignore it/u,
+    );
+    assert.throws(
+      () => compileHubConfig(withFilters("discord.mention", { regex: ["review"] })),
+      /discord\.mention does not read regex and would ignore it/u,
+    );
+    assert.throws(
+      () => compileHubConfig(withFilters("linear.issue_entered_scope", { pattern: "PASEO" })),
+      /linear\.issue_entered_scope does not read pattern and would ignore it/u,
+    );
+    assert.throws(
+      () => compileHubConfig(withFilters("manual.run", { contains: "run" })),
+      /manual\.run does not read contains and would ignore it/u,
+    );
+    assert.throws(
+      () => compileHubConfig(withFilters("telegram.message", { exclude_contains: "skip" })),
+      /telegram\.message does not read exclude_contains and would ignore it/u,
+    );
+    const github = compileHubConfig(
+      withFilters("github.issue_comment", { contains: "review", exclude_contains: "skip" }),
+    );
+    assert.deepEqual(github.triggers[0]?.filters, {
+      from_users: ["*"],
+      contains: "review",
+      exclude_contains: "skip",
+    });
+  });
 });
 
 function setAgent(raw: ReturnType<typeof configuration>, agent: unknown): void {
   Reflect.set(raw.triggers[0]!.steps[0]!, "agent", agent);
+}
+
+function withFilters(eventName: string, filters: Record<string, unknown>) {
+  const authored = configuration();
+  authored.triggers[0]!.on = eventName;
+  Reflect.set(authored.triggers[0]!, "filters", { from_users: ["*"], ...filters });
+  return authored;
 }

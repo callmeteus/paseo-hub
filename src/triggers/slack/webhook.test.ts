@@ -101,6 +101,8 @@ describe("Slack webhook", () => {
       eventTs: "1700000000.000100",
       eventTime: 1_700_000_900,
       content: "<@U999> investigate",
+      lead: "<@U999> investigate",
+      forwards: [],
       author: { id: "U123" },
       createdAt: "2023-11-14T22:13:20.000Z",
       attachments: [],

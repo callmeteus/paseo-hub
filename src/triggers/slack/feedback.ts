@@ -130,9 +130,7 @@ export function blocksAfterChoice(
 
 function choiceLine(label: string, user?: string, locale?: string): Record<string, unknown> {
   const text =
-    user === undefined
-      ? label
-      : message(locale, "choice.chosen", { user, choice: label });
+    user === undefined ? label : message(locale, "choice.chosen", { user, choice: label });
   return {
     type: "context",
     elements: [{ type: "mrkdwn", text }],

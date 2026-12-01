@@ -23,8 +23,10 @@ export function toTelegramHtml(text: string): string {
   );
   // Only explicit markdown links become anchors. A bare URL, including one in
   // parentheses, is text the model wrote and must stay exactly as written.
-  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gu, (_match, label: string, url: string) =>
-    keep(`<a href="${escapeAttribute(url)}">${toTelegramHtml(label)}</a>`),
+  out = out.replace(
+    /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gu,
+    (_match, label: string, url: string) =>
+      keep(`<a href="${escapeAttribute(url)}">${toTelegramHtml(label)}</a>`),
   );
   // Protect URLs before emphasis: usernames and path segments use underscores.
   out = out.replace(/https?:\/\/[^\s<>`]+/gu, (url: string) => keep(escapeHtml(url)));

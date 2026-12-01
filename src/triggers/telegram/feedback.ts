@@ -62,7 +62,12 @@ export async function settleTelegramChoice(
  */
 export function telegramChoiceLabelFromMarkup(
   markup:
-    | { inline_keyboard: readonly (readonly { text: string; callback_data?: string | undefined }[])[] }
+    | {
+        inline_keyboard: readonly (readonly {
+          text: string;
+          callback_data?: string | undefined;
+        }[])[];
+      }
     | undefined,
   value: string,
 ): string {

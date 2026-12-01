@@ -278,7 +278,7 @@ export class HubHarness {
       token === undefined ? await this.issueEnrollment() : { status: 201 as const, token };
     if (issued.status !== 201 || !("token" in issued))
       throw new Error("Enrollment token was not issued");
-    this.connectedDaemon = TestDaemon.create(this.origin);
+    this.connectedDaemon = this.bindConnectedDaemon(TestDaemon.create(this.origin));
     const daemon = await this.connectedDaemon.enroll(issued.token, undefined, permissions);
     await this.connectedDaemon.connect(daemon);
     await this.observeConnectedPresence(daemon.daemonId);
@@ -383,7 +383,7 @@ export class HubHarness {
     const issued = await this.issueEnrollment();
     if (issued.status !== 201 || !("token" in issued))
       throw new Error("Enrollment token was not issued");
-    this.connectedDaemon = TestDaemon.create(this.origin);
+    this.connectedDaemon = this.bindConnectedDaemon(TestDaemon.create(this.origin));
     const first = await this.connectedDaemon.enroll(issued.token, "Replay Host.local");
     const replay = await this.connectedDaemon.enroll(issued.token, "Replay Host.local");
     await this.connectedDaemon.connect(replay);
@@ -1153,28 +1153,72 @@ export class HubHarness {
     return transition.transitioned;
   }
 
-  async completeExecution(
-    id: string,
-    credential: "valid" | "missing" | "wrong" = "valid",
-  ): Promise<number> {
+  private bindConnectedDaemon(daemon: TestDaemon): TestDaemon {
+    daemon.setExecutionResolver(async (sessionId) => {
+      const executions = await this.requireDatabase().listAgentSessionExecutions(sessionId);
+      const live = executions.filter(
+        (execution) => execution.status === "spawning" || execution.status === "running",
+      );
+      return (live.at(-1) ?? executions.at(-1))?.id;
+    });
+    return daemon;
+  }
+
+  private async postCapability(
+    executionId: string,
+    credential: "valid" | "missing" | "wrong",
+    body: {
+      jsonrpc: "2.0";
+      id: number;
+      method: string;
+      params?: { name: string; arguments: Record<string, unknown> };
+    },
+  ): Promise<Response> {
+    const daemon = this.requireDaemon();
+    const capability = new URL(daemon.capabilityUrl(executionId));
+    const sessionRoute = capability.pathname.startsWith("/agent-sessions/");
     let token: string | undefined;
-    if (credential === "valid") token = this.requireDaemon().completionToken(id);
+    if (credential === "valid") token = daemon.completionToken(executionId);
     if (credential === "wrong") token = "wrong";
-    const response = await fetch(`${this.origin}/agent-executions/${id}/mcp`, {
+    const payload =
+      sessionRoute && body.params !== undefined
+        ? {
+            ...body,
+            params: {
+              ...body.params,
+              arguments: { ...body.params.arguments, executionId },
+            },
+          }
+        : body;
+    return fetch(new URL(capability.pathname, this.origin), {
       method: "POST",
       headers: {
         accept: "application/json, text/event-stream",
         "content-type": "application/json",
         ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
       },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: { name: "finish_execution", arguments: {} },
-      }),
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async completeExecution(
+    id: string,
+    credential: "valid" | "missing" | "wrong" = "valid",
+  ): Promise<number> {
+    const response = await this.postCapability(id, credential, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "finish_execution", arguments: {} },
     });
     return response.status;
+  }
+
+  async completeExecutionRejected(id: string): Promise<void> {
+    const body = await this.callExecutionTool(id, "finish_execution", {});
+    const payload = body["result"];
+    assert.ok(payload !== null && typeof payload === "object" && "isError" in payload);
+    assert.equal(payload.isError, true);
   }
 
   async callExecutionTool(
@@ -1182,20 +1226,11 @@ export class HubHarness {
     name: "finish_execution" | "reply",
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const token = this.requireDaemon().completionToken(executionId);
-    const response = await fetch(`${this.origin}/agent-executions/${executionId}/mcp`, {
-      method: "POST",
-      headers: {
-        accept: "application/json, text/event-stream",
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: { name, arguments: args },
-      }),
+    const response = await this.postCapability(executionId, "valid", {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name, arguments: args },
     });
     assert.equal(response.status, 200);
     const body: unknown = await response.json();
@@ -1236,19 +1271,10 @@ export class HubHarness {
   async listExecutionTools(
     executionId: string,
   ): Promise<readonly { name: string; description: string; inputSchema: unknown }[]> {
-    const token = this.requireDaemon().completionToken(executionId);
-    const response = await fetch(`${this.origin}/agent-executions/${executionId}/mcp`, {
-      method: "POST",
-      headers: {
-        accept: "application/json, text/event-stream",
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/list",
-      }),
+    const response = await this.postCapability(executionId, "valid", {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/list",
     });
     assert.equal(response.status, 200);
     return z
@@ -2204,6 +2230,7 @@ class TestDaemon {
     this.resolveSpawn = resolve;
   });
   private readonly idempotencyKey = randomUUID();
+  private resolveExecutionId: ((sessionId: string) => Promise<string | undefined>) | undefined;
   private constructor(
     private readonly origin: string,
     readonly daemonId: string,
@@ -2308,7 +2335,9 @@ class TestDaemon {
         "x-paseo-session-protocol": "1",
       },
     });
-    socket.on("message", (data) => this.receive(data));
+    socket.on("message", (data) => {
+      void this.receive(data);
+    });
     this.socket = socket;
     await new Promise<void>((resolve, reject) => {
       socket.once("open", resolve);
@@ -2352,7 +2381,11 @@ class TestDaemon {
     replacement.holdControlAck = this.holdControlAck;
     replacement.materializeSpawn = this.materializeSpawn;
     replacement.permissions = [...this.permissions];
+    replacement.resolveExecutionId = this.resolveExecutionId;
     return replacement;
+  }
+  setExecutionResolver(resolver: (sessionId: string) => Promise<string | undefined>): void {
+    this.resolveExecutionId = resolver;
   }
   omitAgentSnapshotOnReconnect(): void {
     this.omitSnapshotOnReconnect = true;
@@ -2450,6 +2483,14 @@ class TestDaemon {
       throw new Error("Completion token unavailable");
     }
     return authorization.slice("Bearer ".length);
+  }
+  capabilityUrl(id: string): string {
+    const agent = [...this.agents.values()].find((value) => value["executionId"] === id);
+    const mcpServers = agent?.["mcpServers"];
+    const hub = isRecord(mcpServers) ? mcpServers["hub"] : undefined;
+    const url = isRecord(hub) ? hub["url"] : undefined;
+    if (typeof url !== "string") throw new Error("Capability URL unavailable");
+    return url;
   }
   interrupt(agentId: string): void {
     const agent = this.agents.get(agentId);
@@ -2610,7 +2651,7 @@ class TestDaemon {
     if (!this.socket) throw new Error("Daemon is offline");
     return new Promise((resolve) => this.socket?.once("close", (code) => resolve(code)));
   }
-  private receive(data: RawData): void {
+  private async receive(data: RawData): Promise<void> {
     const value = JSON.parse(readText(data)) as unknown;
     if (isHubHello(value)) {
       this.send({
@@ -2676,8 +2717,19 @@ class TestDaemon {
       else this.acknowledgeControl(control);
       return;
     }
+    await this.acceptCreate(request);
+  }
+
+  private async acceptCreate(
+    request: Extract<
+      z.infer<typeof ExecutionSessionRequestSchema>["message"],
+      { type: "create_agent_request" }
+    >,
+  ): Promise<void> {
     this.createRequests += 1;
-    const executionId = new URL(request.config.mcpServers["hub"]!.url).pathname.split("/")[2]!;
+    const pathId = new URL(request.config.mcpServers["hub"]!.url).pathname.split("/")[2]!;
+    const resolved = await this.resolveExecutionId?.(pathId);
+    const executionId = resolved ?? pathId;
     const pending = { requestId: request.requestId, executionId };
     const agentId = `agent-${executionId}`;
     if (this.materializeSpawn && !this.agents.has(agentId)) {

@@ -48,7 +48,14 @@ describe("pre-provider-app connection upgrade", () => {
       ).connectedIdentities("slack");
       assert.deepEqual(
         connections.map(({ id: _id, ...connection }) => connection),
-        [{ name: "Legacy Slack", applicationId: "slack-app", status: "connected" }],
+        [
+          {
+            name: "Legacy Slack",
+            applicationId: "slack-app",
+            organizationSlug: "legacy",
+            status: "connected",
+          },
+        ],
       );
       const binding = await fixture.bundle.runtime.query<{ team_id: string }>(
         "select team_id from slack_connections where provider_application_id = 'slack-app'",
@@ -109,7 +116,7 @@ describe("pre-provider-app connection upgrade", () => {
         });
 
         assert.deepEqual(failures, []);
-        assert.deepEqual(runtime.published, ["github", "slack", "discord", "linear"]);
+        assert.deepEqual(runtime.published, ["github", "slack", "discord", "linear", "telegram"]);
         for (const provider of ["github", "slack", "discord"] as const) {
           assert.deepEqual(
             (await inventory.connectedIdentities(provider)).map(
