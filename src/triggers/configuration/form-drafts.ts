@@ -289,3 +289,111 @@ function parseGuardrailDraft(
 function isGuardrailId(value: string): value is GuardrailId {
   return (GUARDRAIL_IDS as readonly string[]).includes(value);
 }
+
+/** One output grant. `max` is empty when the document sets no limit. `extra` keeps keys the form does not edit. */
+export interface OutputDraft {
+  type: string;
+  max: string;
+  required: boolean;
+  /** JSON object of keys other than `max` and `required`. Empty when there are none. */
+  extra: string;
+}
+
+const OUTPUT_TYPE = /^[a-z][a-z0-9_-]*\.[a-z][a-z0-9_-]*$/u;
+
+/**
+ * Output grants already stored on a run or a reaction.
+ *
+ * @param value - `outputs` from the document, when it has them
+ * @returns One row per grant, in document order
+ */
+export function projectOutputs(value: unknown): OutputDraft[] {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return [];
+  const drafts: OutputDraft[] = [];
+  for (const [type, output] of Object.entries(value)) {
+    const record = plainRecord(output);
+    if (record === undefined) continue;
+    const max = record["max"];
+    const required = record["required"];
+    const extra: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(record)) {
+      if (key === "max" || key === "required") continue;
+      extra[key] = entry;
+    }
+    drafts.push({
+      type,
+      max: typeof max === "number" ? String(max) : "",
+      required: required === true,
+      extra: Object.keys(extra).length === 0 ? "" : JSON.stringify(extra),
+    });
+  }
+  return drafts;
+}
+
+/**
+ * `outputs` for these rows. An empty list omits the key.
+ *
+ * @param drafts - Rows the form is saving
+ * @returns The grants, or undefined when the field is empty
+ */
+export function outputsDocument(
+  drafts: readonly OutputDraft[] | undefined,
+): Record<string, unknown> | undefined {
+  if (drafts === undefined || drafts.length === 0) return undefined;
+  const record: Record<string, unknown> = {};
+  for (const draft of drafts) {
+    const type = draft.type.trim();
+    if (type.length === 0) continue;
+    const extra = outputExtra(draft.extra);
+    const max = draft.max.trim();
+    record[type] = {
+      ...extra,
+      ...(max.length === 0 ? {} : { max: Number(max) }),
+      ...(draft.required ? { required: true } : {}),
+    };
+  }
+  return Object.keys(record).length === 0 ? undefined : record;
+}
+
+/**
+ * Why these grants cannot be saved.
+ *
+ * @param drafts - Rows the form is saving
+ * @returns The message, or undefined when every row names one output
+ */
+export function outputDraftError(drafts: readonly OutputDraft[] | undefined): string | undefined {
+  if (drafts === undefined) return undefined;
+  const seen = new Set<string>();
+  for (const draft of drafts) {
+    const type = draft.type.trim();
+    if (!OUTPUT_TYPE.test(type)) return "Name an output, for example slack.reply.";
+    if (seen.has(type)) return "Each output is listed once.";
+    seen.add(type);
+    if (draft.max.trim().length > 0 && !/^[1-9][0-9]*$/u.test(draft.max.trim())) {
+      return "Maximum is a positive whole number.";
+    }
+    if (draft.extra.trim().length === 0) continue;
+    try {
+      const parsed: unknown = JSON.parse(draft.extra);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        return "Output options must be a JSON object.";
+      }
+    } catch {
+      return "Output options must be valid JSON.";
+    }
+  }
+  return undefined;
+}
+
+function outputExtra(value: string): Record<string, unknown> {
+  if (value.trim().length === 0) return {};
+  const parsed: unknown = JSON.parse(value);
+  return plainRecord(parsed) ?? {};
+}
+
+function plainRecord(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const record: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) record[key] = entry;
+  return record;
+}

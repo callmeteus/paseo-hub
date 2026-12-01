@@ -27,7 +27,10 @@ import { StatusPill, statusLabel } from "../components/app/status-pill.js";
 import { TwoLine } from "../components/app/two-line.js";
 import { Button } from "../components/ui/button.js";
 import { Input } from "../components/ui/input.js";
+import { message } from "../i18n/messages.js";
 import { GuardrailFields } from "./guardrail-fields.js";
+import { LocaleField } from "./locale-field.js";
+import { OutputFields } from "./output-fields.js";
 import { InstructionsEditor } from "./instructions-editor.js";
 import { WorktreeFields } from "./worktree-fields.js";
 import { ANY_DAEMON, daemonAffinityLabel, isAnyDaemonTarget } from "./configuration/any-daemon.js";
@@ -845,10 +848,28 @@ function applyReactionFlow(
         maxRuntime: agent.maxRuntime,
         idleTimeout: agent.idleTimeout,
         slackAgent: agent.slackAgent,
+        outputs: agent.outputs ?? [],
       };
     }
   }
   return { ...form, flow };
+}
+
+function connectionChoices(
+  connection: "required" | "optional" | "none",
+  connections: readonly { slug: string; label: string }[],
+): ComboboxOption[] {
+  const options = connections.map((item) => ({ value: item.slug, label: item.label }));
+  if (connection !== "optional") return options;
+  return [
+    { value: "", label: message(undefined, "trigger.connection.organizationBot") },
+    ...options,
+  ];
+}
+
+function connectionDescription(connection: "required" | "optional" | "none"): string {
+  if (connection === "optional") return message(undefined, "trigger.connection.optional");
+  return "The organization connection that receives the event.";
 }
 
 function TriggerForm({
@@ -865,15 +886,13 @@ function TriggerForm({
   snapshot: TriggerSnapshot;
   onChange: (value: TriggerFormValue) => void;
 }) {
-  const { provider } = eventDefinition(form.event);
+  const definition = eventDefinition(form.event);
+  const { provider } = definition;
   const connections = snapshot.connections.filter((connection) => connection.provider === provider);
   const githubConnections = snapshot.connections.filter(
     (connection) => connection.provider === "github",
   );
-  const connectionOptions = connections.map((connection) => ({
-    value: connection.slug,
-    label: connection.label,
-  }));
+  const connectionOptions = connectionChoices(definition.connection, connections);
   const githubConnectionOptions = [
     { value: "", label: "Do not inject a GitHub token" },
     ...githubConnections.map((connection) => ({
@@ -967,18 +986,18 @@ function TriggerForm({
                 />
               )}
             </FormField>
-            {eventDefinition(form.event).origin === "hub" ? null : (
+            {definition.origin === "hub" ? null : (
               <FormField
                 id="trigger-connection"
                 label="Connection"
-                description="The organization connection that receives the event."
-                required
+                description={connectionDescription(definition.connection)}
+                required={definition.connection === "required"}
                 {...fieldError(errors, "connection")}
               >
                 {(control) => (
                   <Combobox
                     {...control}
-                    required
+                    required={definition.connection === "required"}
                     value={form.connection}
                     options={connectionOptions}
                     placeholder="Select a connection"
@@ -1056,6 +1075,11 @@ function TriggerForm({
               />
             </div>
           )}
+          <LocaleField
+            value={form.locale}
+            onChange={(locale) => update("locale", locale)}
+            {...fieldError(errors, "locale")}
+          />
         </Card>
 
         {/*
@@ -1150,6 +1174,12 @@ function TriggerForm({
                   {...fieldError(errors, "slackAgent")}
                 />
               ) : null}
+              <OutputFields
+                idPrefix="trigger-output"
+                value={form.outputs}
+                onChange={(outputs) => update("outputs", outputs)}
+                {...fieldError(errors, "outputs")}
+              />
               <Disclosure
                 id="trigger-provider-options"
                 open={optionsExpanded}
@@ -1251,6 +1281,7 @@ function TriggerForm({
                         maxRuntime: form.maxRuntime,
                         idleTimeout: form.idleTimeout,
                         slackAgent: form.slackAgent,
+                        outputs: form.outputs ?? [],
                       },
                       kind,
                     ),
@@ -1593,6 +1624,8 @@ function defaultForm(snapshot: TriggerSnapshot): TriggerFormValue {
     githubPermissions: "",
     githubDuration: "1h",
     channels: "",
+    locale: "",
+    outputs: [],
     webhookSecret: "",
     guardrails: [],
     worktree: emptyWorktree(),

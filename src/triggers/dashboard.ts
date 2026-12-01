@@ -82,6 +82,12 @@ export class TriggerDashboard {
           provider: "linear" as const,
           label: linearOrganizationName,
         })),
+        ...(connections.telegram ?? []).map(({ id, slug, chatName }) => ({
+          id,
+          slug,
+          provider: "telegram" as const,
+          label: chatName,
+        })),
       ],
     };
   }
@@ -291,7 +297,7 @@ function triggerEvent(yaml: string, fallback: string | undefined): string {
 function triggerProvider(
   event: string,
   fallback: string | undefined,
-): "github" | "discord" | "slack" | "linear" | "manual" | "schedule" | "webhook" {
+): "github" | "discord" | "slack" | "linear" | "telegram" | "manual" | "schedule" | "webhook" {
   const provider = event.split(".")[0] ?? fallback;
   if (
     provider === "schedule" ||
@@ -299,6 +305,7 @@ function triggerProvider(
     provider === "discord" ||
     provider === "slack" ||
     provider === "linear" ||
+    provider === "telegram" ||
     provider === "webhook"
   ) {
     return provider;

@@ -14,6 +14,7 @@ import { SegmentedControl } from "../components/app/segmented-control.js";
 import type { TriggerFieldErrors } from "./configuration/editor.js";
 import { InstructionsEditor } from "./instructions-editor.js";
 import { ReactionFlow } from "./configuration/reaction-form.js";
+import { OutputFields } from "./output-fields.js";
 import { SlackAgentFields } from "./slack-agent-fields.js";
 import { trueBranch } from "./configuration/schema.js";
 import { supportsUnattendedRuns } from "./configuration/unattended.js";
@@ -556,6 +557,12 @@ function AgentReactionFields({
           {...flowError(errors, reaction.id, "slackAgent")}
         />
       ) : null}
+      <OutputFields
+        idPrefix={`reaction-${reaction.id}-output`}
+        value={reaction.outputs}
+        onChange={(outputs) => onChange({ outputs })}
+        {...flowError(errors, reaction.id, "outputs")}
+      />
       <SegmentedControl
         label="Agent continuity"
         description="Agent continuity"

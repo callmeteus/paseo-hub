@@ -13,9 +13,19 @@ export interface QualifierDefinition {
 }
 
 interface EventDefinition {
-  provider: "github" | "slack" | "discord" | "linear" | "manual" | "schedule" | "webhook";
+  provider:
+    | "github"
+    | "slack"
+    | "discord"
+    | "linear"
+    | "telegram"
+    | "manual"
+    | "schedule"
+    | "webhook";
   label: string;
   origin: "hub" | "provider";
+  /** A provider event can require a connection, allow it to be omitted, or reject one. */
+  connection: "required" | "optional" | "none";
   qualifiers: readonly QualifierDefinition[];
 }
 
@@ -33,20 +43,31 @@ function event(
   label: string,
   qualifiers: readonly QualifierDefinition[] = [],
 ): EventDefinition {
+  const origin =
+    provider === "manual" || provider === "schedule" || provider === "webhook" ? "hub" : "provider";
   return {
     provider,
     label,
     qualifiers,
-    origin:
-      provider === "manual" || provider === "schedule" || provider === "webhook"
-        ? "hub"
-        : "provider",
+    origin,
+    connection: connectionFor(provider, origin),
   };
+}
+
+function connectionFor(
+  provider: EventDefinition["provider"],
+  origin: EventDefinition["origin"],
+): EventDefinition["connection"] {
+  if (origin === "hub") return "none";
+  if (provider === "telegram") return "optional";
+  return "required";
 }
 
 const EVENTS = {
   "slack.mention": event("slack", "Slack mention"),
   "slack.message": event("slack", "New message in channel"),
+  "telegram.mention": event("telegram", "Telegram mention"),
+  "telegram.message": event("telegram", "Telegram message"),
   "discord.mention": event("discord", "Discord mention"),
   "github.issue_created": event("github", "GitHub issue created"),
   "github.pull_request_created": event("github", "GitHub pull request created"),
@@ -88,4 +109,15 @@ export function parseEditorEvent(value: string): EditorEvent {
 
 export function eventDefinition(eventId: EditorEvent): EventDefinition {
   return EVENTS[eventId];
+}
+
+/**
+ * Slack and Telegram events match message text. The form edits that pattern per event.
+ *
+ * @param event - Event the form is editing
+ * @returns Whether the event has a message pattern
+ */
+export function eventEditsMessage(name: EditorEvent): boolean {
+  const provider = eventDefinition(name).provider;
+  return provider === "slack" || provider === "telegram";
 }
