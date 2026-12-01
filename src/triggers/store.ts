@@ -171,8 +171,7 @@ export class OrganizationTriggerStore {
         issues.push(
           ...verdict.issues.map((issue) => ({
             path: [...path, ...issue.path.map(authoredFieldName)],
-            message:
-              daemons.length > 1 ? `${first.daemon.slug}: ${issue.message}` : issue.message,
+            message: daemons.length > 1 ? `${first.daemon.slug}: ${issue.message}` : issue.message,
           })),
         );
       }
