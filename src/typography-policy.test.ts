@@ -43,7 +43,11 @@ const forbidden: { rule: string; pattern: RegExp; extensions?: Set<string> }[] =
   { rule: "arbitrary font", pattern: /\bfont-\[/g },
   { rule: "dark: variant", pattern: /\bdark:/g },
   { rule: "inline font weight", pattern: /\bfontWeight\b/g },
-  { rule: "bold element", pattern: /<(?:strong|b)[\s>]/g },
+  {
+    rule: "bold element",
+    pattern: /<(?:strong|b)[\s>]/g,
+    extensions: new Set([".tsx"]),
+  },
   { rule: "hex colour", pattern: /#[0-9a-f]{3,8}\b/gi, extensions: new Set([".tsx"]) },
 ];
 

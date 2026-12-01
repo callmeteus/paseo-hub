@@ -86,7 +86,7 @@ function ReactionList({
       {reactions.map((reaction, index) => (
         <section key={reaction.id} className="grid gap-3 rounded-lg border p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-sm font-medium">{reactionLabel(reaction.type)}</p>
+            <p className="text-sm">{reactionLabel(reaction.type)}</p>
             <div className="flex items-center gap-1">
               <Button
                 type="button"
@@ -392,7 +392,7 @@ function Branch({
 }) {
   return (
     <div className="grid gap-3 border-l pl-3">
-      <p className="text-sm font-medium">{title}</p>
+      <p className="text-sm">{title}</p>
       {reactions.length === 0 ? null : (
         <ReactionList
           reactions={reactions}

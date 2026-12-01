@@ -194,7 +194,7 @@ describe("daemon enrollment and execution", () => {
     assert.deepEqual(agent.mcpServers, {
       hub: {
         type: "http",
-        url: `${hub.originUrl()}/agent-executions/${result.execution.id}/mcp`,
+        url: `${hub.originUrl()}/agent-sessions/${execution.agentSessionId}/mcp`,
         headers: { Authorization: "Bearer <private>" },
       },
     });
@@ -409,8 +409,12 @@ describe("daemon enrollment and execution", () => {
     assert.deepEqual(exposedTools[0]?.inputSchema, {
       type: "object",
       additionalProperties: false,
-      required: ["output"],
+      required: ["output", "executionId"],
       properties: {
+        executionId: {
+          type: "string",
+          description: "Execution ID supplied with the request prompt.",
+        },
         output: {
           $id: "urn:paseo:hub:finish-execution-output",
           type: "object",
@@ -807,6 +811,7 @@ describe("daemon enrollment and execution", () => {
     const execution = persisted.executions[0];
     assert(execution !== undefined);
     await hub.waitForRecoveredExecution(execution.id);
+    const recovered = await hub.execution(execution.id);
 
     await hub.waitForDeliveredPrompts(1);
     assert.equal(hub.createdAgentLaunch().prompt, "token=<secret>");
@@ -818,7 +823,7 @@ describe("daemon enrollment and execution", () => {
     assert.deepEqual(hub.createdAgentLaunch().mcpServers, {
       hub: {
         type: "http",
-        url: `${hub.originUrl()}/agent-executions/${execution.id}/mcp`,
+        url: `${hub.originUrl()}/agent-sessions/${recovered.agentSessionId}/mcp`,
         headers: { Authorization: "Bearer <private>" },
       },
     });
@@ -1193,7 +1198,10 @@ describe("daemon enrollment and execution", () => {
     assert.equal(await hub.completeExecution(result.execution.id, "missing"), 401);
     assert.equal(await hub.completeExecution(result.execution.id, "wrong"), 401);
     assert.equal(await hub.completeExecution(result.execution.id), 200);
-    assert.equal(await hub.completeExecution(result.execution.id), 409);
+    const duplicate = await hub.callExecutionTool(result.execution.id, "finish_execution", {});
+    const payload = duplicate["result"];
+    assert.ok(payload !== null && typeof payload === "object" && "isError" in payload);
+    assert.equal(payload.isError, true);
     assert.equal((await hub.execution(result.execution.id)).status, "succeeded");
     assert.equal(hub.terminalHookCount(), 1);
   });
@@ -1240,7 +1248,7 @@ describe("daemon enrollment and execution", () => {
       const result = await hub.dispatch({ autoArchive: true, background });
 
       assert.equal(await hub.completeExecution(result.execution.id), 200);
-      assert.equal(await hub.completeExecution(result.execution.id), 409);
+      await hub.completeExecutionRejected(result.execution.id);
       assert.deepEqual(hub.controlActions(), []);
       assert.equal((await hub.execution(result.execution.id)).hubActionReadyAt, null);
       await hub.completeCurrentTurn(result.agentId);
@@ -1289,7 +1297,7 @@ describe("daemon enrollment and execution", () => {
     assert.equal(completed.hubActionAcknowledgements.finishExecutionCall?.status, "completed");
     assert.equal(completed.hubActionReadyAt, null);
     assert.equal(completed.hubActionCompletedAt, null);
-    assert.equal(await hub.completeExecution(result.execution.id), 409);
+    await hub.completeExecutionRejected(result.execution.id);
 
     await hub.completeCurrentTurnWithoutFinishTimeline(result.agentId);
     await hub.pendingControlAction(result.execution.id);
@@ -1512,7 +1520,7 @@ describe("daemon enrollment and execution", () => {
     await hub.failureNotified();
     assert.equal(hub.failureHookCount(), 1);
     assert.deepEqual(hub.controlActions(), ["interrupt"]);
-    assert.equal(await hub.completeExecution(result.execution.id), 409);
+    await hub.completeExecutionRejected(result.execution.id);
   });
 
   it("completes an execution that already answered instead of failing it for going idle", async () => {
@@ -2106,7 +2114,7 @@ describe("daemon enrollment and execution", () => {
     const result = await hub.dispatch({ timeoutMs: 1_000 });
     await hub.advanceDispatchTime(1_000);
 
-    assert.equal(await hub.completeExecution(result.execution.id), 409);
+    await hub.completeExecutionRejected(result.execution.id);
     assert.equal((await hub.execution(result.execution.id)).status, "failed");
     assert.deepEqual(hub.controlActions(), ["interrupt"]);
   });

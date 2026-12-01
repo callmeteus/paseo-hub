@@ -40,7 +40,7 @@ export function AutomationTemplates({ to }: { to: string }) {
           search={{ template: id } as never}
           className="rounded-xl border bg-card p-4 text-left hover:bg-muted"
         >
-          <span className="block font-medium">{COPY[id].title}</span>
+          <span className="block">{COPY[id].title}</span>
           <span className="mt-1 block text-sm text-muted-foreground">{COPY[id].description}</span>
         </Link>
       ))}

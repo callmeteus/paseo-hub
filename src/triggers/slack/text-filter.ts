@@ -73,8 +73,8 @@ export interface SlackMessageFieldLine {
  * Compiles one Slack message expression.
  *
  * A leading `(?i)` is the case-insensitive flag for the rest of the expression.
- * `(?i:...)` stays an inline group and is compiled unchanged. The Unicode flag is always on,
- * so `\p{L}` works.
+ * A `(?i:...)` group that wraps the whole expression is compiled the same way: Node 22 rejects
+ * that group under the Unicode flag. The Unicode flag is always on, so `\p{L}` works.
  *
  * @param expression - Expression from the trigger document
  * @returns A Unicode regular expression
@@ -82,18 +82,41 @@ export interface SlackMessageFieldLine {
  */
 export function compileSlackMessageRegex(expression: string): RegExp {
   const flagged = /^\(\?i\)([\s\S]*)$/u.exec(expression);
-  const source = flagged?.[1] ?? expression;
-  if (flagged !== null && source.length === 0) {
+  const inline = flagged === null ? unwrapCaseGroup(expression) : undefined;
+  const source = flagged?.[1] ?? inline ?? expression;
+  const insensitive = flagged !== null || inline !== undefined;
+  if (insensitive && source.length === 0) {
     throw new Error(`Invalid Slack message regex ${JSON.stringify(expression)}: empty pattern`);
   }
   try {
-    return new RegExp(source, flagged === null ? "u" : "iu");
+    return new RegExp(source, insensitive ? "iu" : "u");
   } catch (error) {
     const detail = error instanceof Error ? error.message : "invalid regular expression";
     throw new Error(`Invalid Slack message regex ${JSON.stringify(expression)}: ${detail}`, {
       cause: error,
     });
   }
+}
+
+/** The inside of a `(?i:...)` group that wraps the whole expression. */
+function unwrapCaseGroup(expression: string): string | undefined {
+  if (!expression.startsWith("(?i:")) return undefined;
+  let depth = 1;
+  for (let index = 4; index < expression.length; index += 1) {
+    const char = expression[index];
+    if (char === "\\") {
+      index += 1;
+      continue;
+    }
+    if (char === "(") depth += 1;
+    else if (char === ")") {
+      depth -= 1;
+      if (depth === 0) {
+        return index === expression.length - 1 ? expression.slice(4, index) : undefined;
+      }
+    }
+  }
+  return undefined;
 }
 
 /**
