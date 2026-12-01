@@ -53,7 +53,7 @@ export const SlackMessageTextSchema = z
   })
   .transform((items): SlackTextItem[] => items.map((item) => readSlackTextItem(item)));
 
-/** Text fields the Slack compiler can turn into `regex`. Other providers keep their own fields. */
+/** Text fields Slack and Telegram compile into `regex`. Other events keep the fields they read. */
 export interface SlackTextFilterInput {
   pattern?: string | undefined;
   contains?: string | undefined;
@@ -124,7 +124,7 @@ export function compileSlackTextClauses(
 }
 
 /**
- * The `regex` list equivalent to legacy Slack text fields, when the document has not set `regex` or `text`.
+ * The `regex` list equivalent to legacy Slack and Telegram text fields, when the document has not set `regex` or `text`.
  *
  * Each `contains_all` term becomes one case-insensitive expression with a letter or number
  * boundary. `contains_any` becomes one alternation with that boundary. `pattern`, or `contains`
@@ -147,24 +147,84 @@ export function legacySlackTextRegex(filters: SlackTextFilterInput): readonly st
   return expressions.length === 0 ? undefined : expressions;
 }
 
+const TEXT_FILTER_KEYS = [
+  "pattern",
+  "contains",
+  "contains_all",
+  "contains_any",
+  "text",
+  "regex",
+  "exclude_contains",
+] as const;
+
+type TextFilterKey = (typeof TEXT_FILTER_KEYS)[number];
+
+/** Events whose `pattern`, `contains`, `contains_all`, and `contains_any` become `regex`. */
+const COMPILED_TEXT_EVENTS = new Set([
+  "slack.message",
+  "slack.mention",
+  "slack.thread_signal",
+  "telegram.message",
+  "telegram.mention",
+]);
+
 /**
- * Copies a Slack trigger so matching can read `regex` when the document still has the old fields.
+ * Copies a Slack or Telegram trigger so matching can read `regex` when the document still has the old fields.
  *
  * A trigger that already sets `regex` or `text` is unchanged, including a stored `regex` list.
  * GitHub, Discord, and Linear triggers are unchanged, including their `contains` and `exclude_contains` fields.
+ * `slack.thread_signal` uses the same compilation, because that match reads `regex` and `text`.
  *
  * @param trigger - One authored or compiled trigger
- * @returns The same trigger, or a copy whose Slack filters include `regex`
+ * @returns The same trigger, or a copy whose filters include `regex`
  */
 export function migrateSlackTextFilter<
   T extends { on: string; filters?: SlackTextFilterInput | undefined },
 >(trigger: T): T {
-  if (trigger.on !== "slack.message" && trigger.on !== "slack.mention") return trigger;
+  if (!COMPILED_TEXT_EVENTS.has(trigger.on)) return trigger;
   const filters = trigger.filters;
   if (filters === undefined) return trigger;
   const regex = legacySlackTextRegex(filters);
   if (regex === undefined) return trigger;
   return { ...trigger, filters: { ...filters, regex: [...regex] } };
+}
+
+/**
+ * Rejects text filters the event's matcher does not read.
+ *
+ * Slack and Telegram compile `pattern`, `contains`, `contains_all`, and `contains_any` into `regex`.
+ * GitHub reads `pattern`, `contains`, and `exclude_contains`. Discord mentions and Linear comments
+ * read `pattern` and `contains`. Any other text field on those events, and every text field on an
+ * event that has no text match, is an error instead of a filter the trigger silently skips.
+ *
+ * @param eventName - Trigger event, such as `telegram.message`
+ * @param filters - Authored filters, before compilation copies legacy fields into `regex`
+ * @throws When a present text field is not read by this event
+ */
+export function assertEventReadsTextFilters(
+  eventName: string,
+  filters: SlackTextFilterInput & { exclude_contains?: string | undefined },
+): void {
+  const readable = textFiltersReadBy(eventName);
+  const unread = TEXT_FILTER_KEYS.filter((key) => filters[key] !== undefined && !readable.has(key));
+  if (unread.length === 0) return;
+  const list = unread.join(", ");
+  throw new Error(
+    `${eventName} does not read ${list} and would ignore ${unread.length === 1 ? "it" : "them"}.`,
+  );
+}
+
+function textFiltersReadBy(eventName: string): ReadonlySet<TextFilterKey> {
+  if (COMPILED_TEXT_EVENTS.has(eventName)) {
+    return new Set(["pattern", "contains", "contains_all", "contains_any", "text", "regex"]);
+  }
+  if (eventName.startsWith("github.")) {
+    return new Set(["pattern", "contains", "exclude_contains"]);
+  }
+  if (eventName === "discord.mention" || eventName === "linear.comment_created") {
+    return new Set(["pattern", "contains"]);
+  }
+  return new Set();
 }
 
 /**

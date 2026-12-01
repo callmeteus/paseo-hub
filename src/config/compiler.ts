@@ -32,6 +32,7 @@ import {
 } from "./github-authority.js";
 import { validateConnectionTemplate } from "./connection-template.js";
 import {
+  assertEventReadsTextFilters,
   migrateSlackTextFilter,
   SlackMessageRegexSchema,
   SlackMessageTextSchema,
@@ -128,30 +129,34 @@ const AuthoredTriggerFilterSchema = z
     pattern: z.string().optional(),
     contains: z.string().optional(),
     /**
-     * Legacy Slack terms that must all appear. Slack compiles each term into `regex`
-     * and matches that list instead. GitHub does not read this field.
+     * Terms that must all appear. Slack and Telegram compile each term into `regex`
+     * and match that list. An event that does not read this field is rejected.
      */
     contains_all: z.array(z.string().min(1)).min(1).optional(),
     /**
-     * Legacy Slack terms of which one must appear. Slack compiles them into one
-     * alternation inside `regex`. GitHub does not read this field.
+     * Terms of which one must appear. Slack and Telegram compile them into one
+     * alternation inside `regex`. An event that does not read this field is rejected.
      */
     contains_any: z.array(z.string().min(1)).min(1).optional(),
     /**
-     * Literal text and regular expressions that must all match the raw Slack message.
-     * A string is case-insensitive literal text with a letter or number boundary.
-     * `{ regex }` is a regular expression. Omit the field for no literal filter.
-     * When `regex` is also set, every clause from both lists has to match.
-     * GitHub does not read this field.
+     * Literal text and regular expressions that must all match the message.
+     * Slack and Telegram read this field. A string is case-insensitive literal text
+     * with a letter or number boundary. `{ regex }` is a regular expression.
+     * Omit the field for no literal filter. When `regex` is also set, every clause
+     * from both lists has to match. An event that does not read this field is rejected.
      */
     text: SlackMessageTextSchema.optional(),
     /**
-     * Expressions that must all match the raw Slack message. Each string is a regular expression.
-     * Omit the field for no expression filter. The author writes anchors when the match must be a prefix.
-     * GitHub does not read this field.
+     * Expressions that must all match the message. Slack and Telegram read this field.
+     * Each string is a regular expression. Omit the field for no expression filter.
+     * The author writes anchors when the match must be a prefix.
+     * An event that does not read this field is rejected.
      */
     regex: SlackMessageRegexSchema.optional(),
-    /** GitHub text which makes an event ineligible, such as a command another trigger owns. */
+    /**
+     * GitHub text which makes an event ineligible, such as a command another trigger owns.
+     * Slack and Telegram do not read it, so the compiler rejects it on those events.
+     */
     exclude_contains: z.string().optional(),
     label: z.string().min(1).optional(),
     labels: z.array(z.string().min(1)).min(1).optional(),
@@ -754,8 +759,8 @@ export function parseCompiledHubConfig(value: unknown): CompiledHubConfig {
   } catch {
     throw new Error("active configuration contains an invalid compiled workflow contract");
   }
-  // A configuration saved before `regex` still has the old Slack text fields. Migrate on load
-  // so matching does not skip those triggers. Install stores the compiled list after this.
+  // A configuration saved before `regex` still has the old Slack or Telegram text fields.
+  // Migrate on load so matching does not skip those triggers. Install stores the compiled list after this.
   return deepFreeze({
     ...parsed.data,
     triggers: parsed.data.triggers.map((trigger) => migrateSlackTextFilter(trigger)),
@@ -836,7 +841,14 @@ function compileTrigger(
       : { replyGuard: { matchesRegex: trigger.reply_guard.matches_regex } }),
     ...(trigger.filters === undefined
       ? {}
-      : { filters: migrateSlackTextFilter({ on: trigger.on, filters: trigger.filters }).filters }),
+      : {
+          filters: compileAt([...triggerPath, "filters"], () => {
+            const filters = trigger.filters;
+            if (filters === undefined) throw new Error(`${trigger.on} filters are missing`);
+            assertEventReadsTextFilters(trigger.on, filters);
+            return migrateSlackTextFilter({ on: trigger.on, filters }).filters ?? filters;
+          }),
+        }),
   };
   validateExpressionContract(trigger.name, compiled, environments);
   return compiled;

@@ -2,6 +2,7 @@ import type {
   CompiledTriggerConfig as CompiledTrigger,
   TriggerFilter,
 } from "../../config/index.js";
+import { compileSlackTextClauses } from "../slack/text-filter.js";
 import type { NormalizedTelegramMessageEvent } from "./events.js";
 
 type MatchedTriggerDefinition = Pick<CompiledTrigger, "name" | "on" | "filters">;
@@ -84,34 +85,9 @@ function isSelfMentionAllowed(
 }
 
 function matchesText(text: string, filter: TriggerFilter): boolean {
-  const clauses = [
-    ...(filter.text ?? []).map((clause) => compileClause(clause)),
-    ...(filter.regex ?? []).map((clause) => compileClause(clause)),
-  ];
-  return clauses.every((clause) => clause === undefined || clause.test(text));
-}
-
-function compileClause(clause: unknown): RegExp | undefined {
-  if (typeof clause === "string") {
-    try {
-      return new RegExp(clause, "iu");
-    } catch {
-      return undefined;
-    }
-  }
-  if (
-    typeof clause === "object" &&
-    clause !== null &&
-    "regex" in clause &&
-    typeof clause.regex === "string"
-  ) {
-    try {
-      return new RegExp(clause.regex, "iu");
-    } catch {
-      return undefined;
-    }
-  }
-  return undefined;
+  const clauses = compileSlackTextClauses(filter);
+  if (clauses === undefined) return true;
+  return clauses.every((clause) => clause.test(text));
 }
 
 function readStrings(filter: TriggerFilter, key: "groups" | "channels"): string[] | undefined {
