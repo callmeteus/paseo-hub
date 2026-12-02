@@ -40,7 +40,16 @@ export const TriggerInputSchema = z
 
 export const TriggerFilterSchema = z
   .object({
+    /**
+     * Slack invocation marker at the start of the message. Slack compiles it into a
+     * case-sensitive prefix expression.
+     */
     pattern: z.string().optional(),
+    /**
+     * Text the message contains. Slack and Telegram compile it into the same
+     * case-insensitive letter-or-number boundary term as one `contains_all` entry,
+     * so the term matches at the start, in the middle, at the end, and beside punctuation.
+     */
     contains: z.string().optional(),
     /**
      * Terms that must all appear. Slack and Telegram compile each term into `regex`

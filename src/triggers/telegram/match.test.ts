@@ -171,14 +171,39 @@ describe("matchTelegramTriggers", () => {
     expect(matchTelegramTriggers(loaded, hit, "kevin_bot")).toHaveLength(1);
   });
 
-  it("treats contains as a case-sensitive prefix, the same way Slack does", () => {
-    const compiled = telegramMessage({ contains: "GATE" });
-    const prefixed = event({ type: "message", mentionedBot: false, content: "GATE agora" });
-    const later = event({ type: "message", mentionedBot: false, content: "veja GATE agora" });
-    const lower = event({ type: "message", mentionedBot: false, content: "gate agora" });
-    expect(matchTelegramTriggers(compiled, prefixed, "kevin_bot")).toHaveLength(1);
-    expect(matchTelegramTriggers(compiled, later, "kevin_bot")).toHaveLength(0);
-    expect(matchTelegramTriggers(compiled, lower, "kevin_bot")).toHaveLength(0);
+  it("matches a telegram.message that contains the contains term wherever it appears", () => {
+    const compiled = telegramMessage({ contains: "prova-mcp-7f3a" });
+    for (const content of literalProbeMessages("prova-mcp-7f3a")) {
+      const hit = event({ type: "message", mentionedBot: false, content });
+      expect(matchTelegramTriggers(compiled, hit, "kevin_bot"), content).toHaveLength(1);
+    }
+  });
+
+  it("matches a telegram.message that contains any contains_any term wherever it appears", () => {
+    const compiled = telegramMessage({ contains_any: ["prova-mcp-7f3a"] });
+    for (const content of literalProbeMessages("prova-mcp-7f3a")) {
+      const hit = event({ type: "message", mentionedBot: false, content });
+      expect(matchTelegramTriggers(compiled, hit, "kevin_bot"), content).toHaveLength(1);
+    }
+  });
+
+  it("keeps a letter or number boundary around a contains term", () => {
+    const contains = telegramMessage({ contains: "prova-mcp-7f3a" });
+    const gluedLeft = event({
+      type: "message",
+      mentionedBot: false,
+      content: "xprova-mcp-7f3a",
+    });
+    const gluedRight = event({
+      type: "message",
+      mentionedBot: false,
+      content: "prova-mcp-7f3ax",
+    });
+    expect(matchTelegramTriggers(contains, gluedLeft, "kevin_bot")).toHaveLength(0);
+    expect(matchTelegramTriggers(contains, gluedRight, "kevin_bot")).toHaveLength(0);
+    const any = telegramMessage({ contains_any: ["prova-mcp-7f3a"] });
+    expect(matchTelegramTriggers(any, gluedLeft, "kevin_bot")).toHaveLength(0);
+    expect(matchTelegramTriggers(any, gluedRight, "kevin_bot")).toHaveLength(0);
   });
 
   it("treats pattern as a case-sensitive prefix", () => {
@@ -189,6 +214,18 @@ describe("matchTelegramTriggers", () => {
     expect(matchTelegramTriggers(compiled, lower, "kevin_bot")).toHaveLength(0);
   });
 });
+
+function literalProbeMessages(term: string): string[] {
+  return [
+    `${term} começou`,
+    `isto ${term} aqui`,
+    `termina em ${term}`,
+    `${term}, resto`,
+    `(${term}) resto`,
+    `${term.toUpperCase()} em maiúsculas`,
+    `@kevin_bot ${term}`,
+  ];
+}
 
 function telegramMessage(filters: Record<string, unknown>) {
   return compileHubConfig({
