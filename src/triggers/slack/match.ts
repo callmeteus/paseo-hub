@@ -153,13 +153,12 @@ function matchesTextTerms(text: string, filters: TriggerFilter): boolean {
 }
 
 function readPatternMarker(filters: TriggerFilter): string | undefined {
-  return readString(filters, "pattern") ?? readString(filters, "contains");
+  // Only `pattern` marks an invocation prefix. `contains` means the message contains the term
+  // anywhere, so stripping it from the prompt would drop a word the user did not mark.
+  return readString(filters, "pattern");
 }
 
-function readString(
-  filters: TriggerFilter,
-  key: "workspace" | "pattern" | "contains",
-): string | undefined {
+function readString(filters: TriggerFilter, key: "workspace" | "pattern"): string | undefined {
   const value = filters[key];
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }

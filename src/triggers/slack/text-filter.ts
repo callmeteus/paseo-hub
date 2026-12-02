@@ -149,10 +149,12 @@ export function compileSlackTextClauses(
 /**
  * The `regex` list equivalent to legacy Slack and Telegram text fields, when the document has not set `regex` or `text`.
  *
- * Each `contains_all` term becomes one case-insensitive expression with a letter or number
- * boundary. `contains_any` becomes one alternation with that boundary. `pattern`, or `contains`
- * when `pattern` is absent, becomes a case-sensitive prefix anchored to the start of the message.
- * The caller tests the raw message and does not also apply the old prefix rule.
+ * `contains`, every `contains_all` term, and `contains_any` all mean "the message contains this
+ * term". Each one becomes a case-insensitive expression with a letter or number boundary before
+ * and after the term, so the term matches at the start, in the middle, at the end, beside
+ * punctuation, and after a mention of the bot. `pattern` is the invocation marker: it becomes a
+ * case-sensitive prefix anchored to the start of the message, and the caller does not also apply
+ * the old prefix rule.
  *
  * @param filters - Authored or compiled filters
  * @returns Expressions that must all match, or undefined when there is nothing to migrate
@@ -165,7 +167,9 @@ export function legacySlackTextRegex(filters: SlackTextFilterInput): readonly st
   }
   const accepted = textTerms(filters.contains_any);
   if (accepted.length > 0) expressions.push(caseInsensitiveAny(accepted));
-  const marker = textMarker(filters.pattern) ?? textMarker(filters.contains);
+  const contains = textMarker(filters.contains);
+  if (contains !== undefined) expressions.push(caseInsensitiveTerm(contains));
+  const marker = textMarker(filters.pattern);
   if (marker !== undefined) expressions.push(anchoredPrefix(marker));
   return expressions.length === 0 ? undefined : expressions;
 }

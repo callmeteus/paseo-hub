@@ -4,7 +4,11 @@ import { compileHubConfig, parseCompiledHubConfig } from "../../config/index.js"
 import { parseTriggerDocument } from "../configuration/index.js";
 import type { NormalizedSlackMentionEvent } from "./events.js";
 import { slackChoiceArrival } from "./feedback.js";
-import { matchSlackTriggers, readSlackPromptBody } from "./match.js";
+import {
+  matchSlackTriggers,
+  readSlackInvocationParserMessage,
+  readSlackPromptBody,
+} from "./match.js";
 
 describe("Slack trigger matching", () => {
   it("allows exact, case-sensitive Slack usernames as well as user IDs", () => {
@@ -253,7 +257,45 @@ describe("Slack trigger matching", () => {
     assert.equal(matched(config, "ALERTA: CPU"), 0);
   });
 
-  it("matches a literal with a letter boundary and does not compile it as a regex", () => {
+  it("matches a contains term and any contains_any term wherever they appear", () => {
+    const term = "prova-mcp-7f3a";
+    for (const filters of [{ contains: term }, { contains_any: [term] }]) {
+      const config = messageConfig(filters);
+      for (const content of literalProbeMessages(term)) {
+        assert.equal(matched(config, content), 1, content);
+      }
+    }
+  });
+
+  it("compiles contains with the same word boundary as contains_all", () => {
+    const term = "prova-mcp-7f3a";
+    assert.deepEqual(
+      messageConfig({ contains: term }).triggers[0]?.filters?.regex,
+      messageConfig({ contains_all: [term] }).triggers[0]?.filters?.regex,
+    );
+  });
+
+  it("keeps a contains term in the prompt body because only pattern is an invocation marker", () => {
+    const contains = messageConfig({ contains: "urgent" }).triggers[0]?.filters;
+    const pattern = messageConfig({ pattern: "run" }).triggers[0]?.filters;
+    const message = mention();
+    message.content = "<@UBOT> urgent: disk full";
+    assert.equal(readSlackInvocationParserMessage(message, "UBOT", contains), "urgent: disk full");
+    message.content = "<@UBOT> run the tests";
+    assert.equal(readSlackInvocationParserMessage(message, "UBOT", pattern), "the tests");
+  });
+
+  it("keeps a letter or number boundary around a contains term", () => {
+    const term = "prova-mcp-7f3a";
+    for (const filters of [{ contains: term }, { contains_any: [term] }]) {
+      const config = messageConfig(filters);
+      assert.equal(matched(config, `x${term}`), 0);
+      assert.equal(matched(config, `${term}x`), 0);
+      assert.equal(matched(config, "só um recado"), 0);
+    }
+  });
+
+  it("treats a literal with a letter boundary and does not compile it as a regex", () => {
     const bug = messageConfig({ text: ["bug"] });
     assert.equal(matched(bug, "a bug here"), 1);
     assert.equal(matched(bug, "BUG!"), 1);
@@ -487,7 +529,10 @@ function monitoringConfig() {
 
 function messageConfig(filters: {
   regex?: string[];
+  pattern?: string;
+  contains?: string;
   contains_all?: string[];
+  contains_any?: string[];
   text?: Array<string | { regex: string }>;
 }) {
   return compileHubConfig(messageTrigger(filters));
@@ -495,7 +540,10 @@ function messageConfig(filters: {
 
 function messageTrigger(filters: {
   regex?: string[];
+  pattern?: string;
+  contains?: string;
   contains_all?: string[];
+  contains_any?: string[];
   text?: Array<string | { regex: string }>;
 }) {
   return {
@@ -519,6 +567,19 @@ function messageTrigger(filters: {
       },
     ],
   };
+}
+
+function literalProbeMessages(term: string): string[] {
+  return [
+    `${term} começou`,
+    `isto ${term} aqui`,
+    `termina em ${term}`,
+    `${term}, resto`,
+    `(${term}) resto`,
+    `${term.toUpperCase()} em maiúsculas`,
+    `@bot ${term}`,
+    `<@UBOT> ${term}`,
+  ];
 }
 
 function matched(config: Parameters<typeof matchSlackTriggers>[0], content: string): number {
