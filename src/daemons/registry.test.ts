@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import { WebSocket, type RawData } from "ws";
 import type { DaemonRecord } from "../db/types.js";
-import { HubDaemonHelloSchema } from "../hub/protocol.js";
+import { HubDaemonHelloSchema, HubDaemonServerInfoEnvelopeSchema } from "../hub/protocol.js";
 import { createLogger } from "../logger.js";
 import { assertOneFailure, FailureLogStream } from "../test-utils/failure-logs.js";
 import { DaemonResponseLostError } from "./protocol.js";
@@ -17,6 +17,36 @@ function rawDataToText(data: RawData): string {
   if (data instanceof ArrayBuffer) return Buffer.from(data).toString();
   return data.toString();
 }
+
+describe("daemon server info compatibility", () => {
+  it("keeps hub mcp preflight optional for a daemon that does not advertise it", () => {
+    const omitted = HubDaemonServerInfoEnvelopeSchema.parse({
+      type: "session",
+      message: {
+        type: "status",
+        payload: {
+          status: "server_info",
+          permissions: ["hub.execute"],
+          features: { hubAutomationFiles: true },
+        },
+      },
+    });
+    assert.equal(omitted.message.payload.features?.hubMcpPreflight, undefined);
+
+    const advertised = HubDaemonServerInfoEnvelopeSchema.parse({
+      type: "session",
+      message: {
+        type: "status",
+        payload: {
+          status: "server_info",
+          permissions: ["hub.execute"],
+          features: { hubMcpPreflight: true },
+        },
+      },
+    });
+    assert.equal(advertised.message.payload.features?.hubMcpPreflight, true);
+  });
+});
 
 describe("daemon socket protocol negotiation", () => {
   it.each([

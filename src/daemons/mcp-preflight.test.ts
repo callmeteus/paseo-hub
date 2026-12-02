@@ -170,6 +170,36 @@ describe("MCP preflight before the agent starts", () => {
       await lifecycle.stop();
     }
   });
+
+  it("starts a trigger with no mcp servers on a daemon that cannot list tools", async () => {
+    const fixture = await dispatchFixture();
+    const reasons: string[] = [];
+    const agents = recordingAgents();
+    const lifecycle = lifecycleFor(
+      fixture,
+      agents.agents,
+      reasons,
+      async () => {
+        throw new Error("daemon was asked to list tools");
+      },
+      false,
+    );
+    try {
+      const result = await lifecycle.dispatchLaunchMachineIntent(
+        intentWithoutDeclaredServers(fixture),
+      );
+      assert.equal(agents.created.length, 1);
+      assert.equal(agents.sends, 1);
+      assert.equal(reasons.length, 0);
+      const created = agents.created[0];
+      assert.ok(created);
+      assert.deepEqual(Object.keys(created.mcpServers ?? {}), ["hub"]);
+      const execution = await fixture.database.findAgentExecutionById(result.execution.id);
+      assert.equal(execution?.status, "running");
+    } finally {
+      await lifecycle.stop();
+    }
+  });
 });
 
 function assertResolvedSession(
@@ -298,6 +328,31 @@ function lifecycleFor(
     connectionForDaemon: (daemonId) => (daemonId === fixture.daemonId ? connection : undefined),
     test: { logger: createLogger(fixture.stream) },
   });
+}
+
+function intentWithoutDeclaredServers(
+  fixture: Awaited<ReturnType<typeof dispatchFixture>>,
+): LaunchMachineIntent {
+  const declared = intent(fixture, "http://127.0.0.1:1/mcp");
+  return {
+    kind: declared.kind,
+    organizationId: declared.organizationId,
+    projectId: declared.projectId,
+    triggerRunId: declared.triggerRunId,
+    triggerName: declared.triggerName,
+    environmentName: declared.environmentName,
+    environment: declared.environment,
+    prompt: declared.prompt,
+    agent: declared.agent,
+    allowOutputs: declared.allowOutputs,
+    autoArchive: declared.autoArchive,
+    background: declared.background,
+    triggerContext: declared.triggerContext,
+    outputContext: declared.outputContext,
+    configurationRevisionId: declared.configurationRevisionId,
+    ...(declared.deadlineAt === undefined ? {} : { deadlineAt: declared.deadlineAt }),
+    hubConfig: declared.hubConfig,
+  };
 }
 
 function intent(
