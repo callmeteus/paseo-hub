@@ -468,6 +468,105 @@ function textMarker(value: string | undefined): string | undefined {
   return value !== undefined && value.length > 0 ? value : undefined;
 }
 
+/** How the form shows one event's message pattern. */
+export interface MessagePatternProjection {
+  /** One item per line. Empty when the event does not filter on text. */
+  text: string;
+  /** `any` is `contains_any`. `all` is `text`, `regex`, or no pattern. */
+  mode: "all" | "any";
+  /** The document's pattern cannot be shown. The form must not write it. */
+  locked: boolean;
+}
+
+/**
+ * The message pattern the form can edit, or a lock when showing it would change the document.
+ *
+ * `text` and `regex` are every-line patterns. `contains_any` is an any-line pattern.
+ * A pattern that mixes those, or a value the field cannot show, stays on the document.
+ *
+ * @param filters - Event filters, when the document has them
+ * @returns The field, the match mode, and whether the form must leave the pattern alone
+ */
+export function projectMessagePattern(
+  filters:
+    | {
+        text?: unknown;
+        regex?: unknown;
+        contains_any?: unknown;
+        contains_all?: unknown;
+        pattern?: unknown;
+        contains?: unknown;
+        exclude_contains?: unknown;
+      }
+    | undefined,
+): MessagePatternProjection {
+  if (filters === undefined) return { text: "", mode: "all", locked: false };
+  const hasClauses = filters.text !== undefined || filters.regex !== undefined;
+  const hasAny = filters.contains_any !== undefined;
+  const hasOther =
+    filters.contains_all !== undefined ||
+    filters.pattern !== undefined ||
+    filters.contains !== undefined ||
+    filters.exclude_contains !== undefined;
+  if ((hasClauses && (hasAny || hasOther)) || (hasAny && hasOther) || (hasOther && !hasClauses)) {
+    return { text: "", mode: "all", locked: true };
+  }
+  if (hasClauses) {
+    const text = slackMessageFieldText({ text: filters.text, regex: filters.regex });
+    if (text === undefined) return { text: "", mode: "all", locked: true };
+    return { text, mode: "all", locked: false };
+  }
+  if (hasAny) {
+    const text = anyTermsField(filters.contains_any);
+    if (text === undefined) return { text: "", mode: "any", locked: true };
+    return { text, mode: "any", locked: false };
+  }
+  return { text: "", mode: "all", locked: false };
+}
+
+/**
+ * Literal terms for an any-line pattern. A `regex:` line is rejected, because any-line
+ * terms are text the message contains, not expressions.
+ *
+ * @param value - Field text
+ * @returns The error, or undefined when every line is literal text or the field is empty
+ */
+export function containsAnyFieldError(value: string | undefined): string | undefined {
+  const lines = parseSlackMessageField(value ?? "");
+  return lines.some((line) => line.kind === "regex")
+    ? "Any-line terms are literal text. Use every line for a regular expression."
+    : undefined;
+}
+
+/**
+ * Terms of an any-line field, in order. Blank lines are dropped.
+ *
+ * @param value - Field text
+ * @returns One term per line
+ */
+export function containsAnyTerms(value: string | undefined): string[] {
+  return parseSlackMessageField(value ?? "").flatMap((line) =>
+    line.kind === "literal" ? [line.value] : [],
+  );
+}
+
+/**
+ * `contains_any` as field text. A term the field cannot show locks the pattern.
+ *
+ * @param value - The document's `contains_any` list
+ * @returns One term per line, or undefined when the form must not edit the list
+ */
+function anyTermsField(value: unknown): string | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const lines: string[] = [];
+  for (const term of value) {
+    if (typeof term !== "string" || term.length === 0 || term !== term.trim()) return undefined;
+    if (/[\r\n]/u.test(term) || REGEX_FIELD_LINE.test(term)) return undefined;
+    lines.push(term);
+  }
+  return lines.join("\n");
+}
+
 function isRegexClause(value: unknown): value is { regex: string } {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const keys = Object.keys(value);

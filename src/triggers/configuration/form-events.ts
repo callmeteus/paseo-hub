@@ -1,13 +1,16 @@
 import type { Document } from "yaml";
 import { DEFAULT_RECURRENCE } from "../schedule/recurrence.js";
 import {
+  containsAnyFieldError,
+  containsAnyTerms,
   parseSlackMessageField,
+  projectMessagePattern,
   slackFiltersFromField,
-  slackMessageFieldText,
 } from "../slack/text-filter.js";
 import type { TriggerDocument } from "./schema.js";
 import {
   eventDefinition,
+  eventEditsMessage,
   isEditorEvent,
   type EditorEvent,
   type QualifierKey,
@@ -17,8 +20,9 @@ import type { TriggerFormValue } from "./editor.js";
 
 /**
  * Events the form can show together. They share one connection.
- * Each event may listen to different channels, different people, and different message text.
- * A filter the form does not own stays on the document. Two events that disagree on the
+ * Each event keeps its own channels, groups, people, bots, direct messages, and message text.
+ * A filter the form does not own stays on the document. A pattern the field cannot show stays
+ * on that event, and the rest of the trigger stays editable. Two events that disagree on the
  * connection stay in YAML.
  *
  * @param trigger - Parsed trigger document
@@ -61,64 +65,70 @@ export function projectEditorEvents(
   ) {
     return { status: "yaml_only", reason: "These events use different connections." };
   }
-  const botValues = definitions.flatMap((definition) =>
-    definition.filters?.include_bots === undefined ? [] : [definition.filters.include_bots],
-  );
-  if (new Set(botValues).size > 1) {
-    return { status: "yaml_only", reason: "Bot messages are set differently on each event." };
-  }
-  const qualifiers = JSON.stringify(readQualifiers(first, firstDefinition.filters));
-  for (const [event, definition] of entries) {
-    if (!isEditorEvent(event)) continue;
-    if (JSON.stringify(readQualifiers(event, definition.filters)) !== qualifiers) {
-      return { status: "yaml_only", reason: "These events use different filters." };
-    }
-    if (
-      eventDefinition(event).provider === "slack" &&
-      slackMessageFieldText({
-        text: definition.filters?.text,
-        regex: definition.filters?.regex,
-      }) === undefined
-    ) {
-      return {
-        status: "yaml_only",
-        reason: "A message pattern cannot be edited in the form.",
-      };
-    }
-  }
   const message = entries.find(([event]) => event === "slack.message");
   return {
     status: "editable",
     events,
-    includeBots: botValues.some((value) => value),
+    includeBots: definitions.some((definition) => definition.filters?.include_bots === true),
     directMessages: message?.[1].filters?.direct_messages === true,
     ...readProjectedEventFields(entries),
   };
 }
 
 /**
- * People and message text copied off each event the form can edit.
+ * People, places, and message text copied off each event the form can edit.
  *
  * @param entries - Event name and definition pairs from the document
  * @returns The per-event fields
  */
 function readProjectedEventFields(
   entries: [string, TriggerDocument["on"][string]][],
-): Pick<ProjectedEvents, "eventUsers" | "regex" | "eventChannels"> {
+): Pick<
+  ProjectedEvents,
+  | "eventUsers"
+  | "regex"
+  | "eventChannels"
+  | "eventGroups"
+  | "eventIncludeBots"
+  | "eventDirectMessages"
+  | "eventQualifiers"
+  | "patternMode"
+  | "patternLocked"
+> {
   const eventUsers: Partial<Record<EditorEvent, string>> = {};
   const regex: Partial<Record<EditorEvent, string>> = {};
   const eventChannels: Partial<Record<EditorEvent, string>> = {};
+  const eventGroups: Partial<Record<EditorEvent, string>> = {};
+  const eventIncludeBots: Partial<Record<EditorEvent, boolean>> = {};
+  const eventDirectMessages: Partial<Record<EditorEvent, boolean>> = {};
+  const eventQualifiers: Partial<Record<EditorEvent, QualifierValues>> = {};
+  const patternMode: Partial<Record<EditorEvent, "all" | "any">> = {};
+  const patternLocked: Partial<Record<EditorEvent, boolean>> = {};
   for (const [event, definition] of entries) {
     if (!isEditorEvent(event)) continue;
     eventUsers[event] = definition.filters?.from_users?.join(", ") ?? "*";
-    regex[event] =
-      slackMessageFieldText({
-        text: definition.filters?.text,
-        regex: definition.filters?.regex,
-      }) ?? "";
     eventChannels[event] = definition.filters?.channels?.join(", ") ?? "";
+    eventGroups[event] = definition.filters?.groups?.join(", ") ?? "";
+    eventIncludeBots[event] = definition.filters?.include_bots === true;
+    eventDirectMessages[event] = definition.filters?.direct_messages === true;
+    eventQualifiers[event] = readQualifiers(event, definition.filters);
+    if (!eventEditsMessage(event)) continue;
+    const pattern = projectMessagePattern(definition.filters);
+    regex[event] = pattern.text;
+    patternMode[event] = pattern.mode;
+    if (pattern.locked) patternLocked[event] = true;
   }
-  return { eventUsers, regex, eventChannels };
+  return {
+    eventUsers,
+    regex,
+    eventChannels,
+    eventGroups,
+    eventIncludeBots,
+    eventDirectMessages,
+    eventQualifiers,
+    patternMode,
+    patternLocked,
+  };
 }
 
 /** People and message text the form keeps per event. */
@@ -130,11 +140,23 @@ export interface ProjectedEvents {
   eventUsers: Partial<Record<EditorEvent, string>>;
   /** Channel ids for one event, comma-separated. Empty listens to every channel. */
   eventChannels: Partial<Record<EditorEvent, string>>;
+  /** Telegram group ids for one event, comma-separated. Empty listens to every group. */
+  eventGroups: Partial<Record<EditorEvent, string>>;
+  /** Whether each event runs for messages from other apps. Absent reads as off. */
+  eventIncludeBots: Partial<Record<EditorEvent, boolean>>;
+  /** Whether each event runs for a one-to-one direct message. Absent reads as off. */
+  eventDirectMessages: Partial<Record<EditorEvent, boolean>>;
+  /** Qualifier values stored on each event. The primary event also uses `qualifiers`. */
+  eventQualifiers: Partial<Record<EditorEvent, QualifierValues>>;
   /**
    * One message item per line. A line that starts with `regex:` is an expression.
    * Any other line is literal text. Empty when that event does not filter on text.
    */
   regex: Partial<Record<EditorEvent, string>>;
+  /** `any` matches when one line matches. `all` matches when every line matches. */
+  patternMode: Partial<Record<EditorEvent, "all" | "any">>;
+  /** The event's pattern stays on the document. The field is not edited. */
+  patternLocked: Partial<Record<EditorEvent, boolean>>;
 }
 
 /**
@@ -174,17 +196,22 @@ export function formEventDefinition(
     eventDefinition(event).provider === "slack"
       ? commaSeparated(eventChannelText(value, event))
       : [];
+  const groups =
+    eventDefinition(event).provider === "telegram"
+      ? commaSeparated(eventGroupText(value, event))
+      : [];
   return {
-    connection: value.connection,
+    ...(blankToUndefined(value.connection) === undefined
+      ? {}
+      : { connection: value.connection.trim() }),
     filters: {
       from_users: users(eventAudience(value, event)),
       ...authoredQualifiers(value, event),
-      ...slackMessageFilters(value, event),
+      ...messageFilters(value, event),
       ...(channels.length === 0 ? {} : { channels }),
-      ...(event === "slack.message" && value.includeBots ? { include_bots: true } : {}),
-      ...(event === "slack.message" && value.directMessages === true
-        ? { direct_messages: true }
-        : {}),
+      ...(groups.length === 0 ? {} : { groups }),
+      ...(eventEditsMessage(event) && eventBots(value, event) ? { include_bots: true } : {}),
+      ...(eventEditsMessage(event) && eventDirect(value, event) ? { direct_messages: true } : {}),
     },
   };
 }
@@ -209,7 +236,7 @@ export function writeEvent(
     deleteIfPresent(document, ["on", event, "connection"]);
     deleteIfPresent(document, ["on", event, "filters", "from_users"]);
   } else {
-    setIfChanged(document, ["on", event, "connection"], value.connection);
+    writeConnection(document, event, value.connection);
     setIfChanged(
       document,
       ["on", event, "filters", "from_users"],
@@ -230,29 +257,31 @@ export function writeEvent(
       channels.length === 0 ? undefined : channels,
     );
   }
-  if (event === "slack.message") {
+  if (eventDefinition(event).provider === "telegram") {
+    const groups = commaSeparated(eventGroupText(value, event));
     setOptional(
       document,
-      ["on", event, "filters", "include_bots"],
-      value.includeBots ? true : undefined,
+      ["on", event, "filters", "groups"],
+      groups.length === 0 ? undefined : groups,
     );
-    setOptional(
+  }
+  if (eventEditsMessage(event)) {
+    writeBooleanFlag(document, ["on", event, "filters", "include_bots"], eventBots(value, event));
+    writeBooleanFlag(
       document,
       ["on", event, "filters", "direct_messages"],
-      value.directMessages === true ? true : undefined,
+      eventDirect(value, event),
     );
+    writeSlackMessageField(document, event, value);
+  } else {
+    deleteIfPresent(document, ["on", event, "filters", "regex"]);
+    deleteIfPresent(document, ["on", event, "filters", "text"]);
   }
   setOptional(
     document,
     ["on", event, "filters", "webhook_secret"],
     event === "webhook.received" ? value.webhookSecret.trim() : undefined,
   );
-  if (eventDefinition(event).provider === "slack") {
-    writeSlackMessageField(document, event, value.regex?.[event]);
-  } else {
-    deleteIfPresent(document, ["on", event, "filters", "regex"]);
-    deleteIfPresent(document, ["on", event, "filters", "text"]);
-  }
   const qualifiers = authoredQualifiers(value, event);
   const qualifierKeys = new Set<QualifierKey>([
     ...retiredQualifiers,
@@ -297,29 +326,54 @@ export function toggleTriggerEvent(
   const eventUsers = { ...value.eventUsers };
   const regex = { ...value.regex };
   const eventChannels = { ...value.eventChannels };
+  const eventGroups = { ...value.eventGroups };
+  const eventIncludeBots = { ...value.eventIncludeBots };
+  const eventDirectMessages = { ...value.eventDirectMessages };
+  const eventQualifiers = { ...value.eventQualifiers };
+  const patternMode = { ...value.patternMode };
+  const patternLocked = { ...value.patternLocked };
   // A newly checked event starts with the primary audience and channel list. Its text filter stays empty.
   if (selected && !current.includes(event)) {
     eventUsers[event] = value.allowedUsers;
     eventChannels[event] = eventChannelText(value, value.event);
+    eventGroups[event] = eventGroupText(value, value.event);
+    eventIncludeBots[event] = eventBots(value, value.event);
+    eventDirectMessages[event] = eventDirect(value, value.event);
+    eventQualifiers[event] = { ...(value.eventQualifiers?.[value.event] ?? value.qualifiers) };
+    patternMode[event] = "all";
   }
   if (!selected) {
     delete eventUsers[event];
     delete regex[event];
     delete eventChannels[event];
+    delete eventGroups[event];
+    delete eventIncludeBots[event];
+    delete eventDirectMessages[event];
+    delete eventQualifiers[event];
+    delete patternMode[event];
+    delete patternLocked[event];
   }
   // The primary audience is `allowedUsers`. Promote the next event's own list when it takes over.
   const allowedUsers =
     primary === value.event ? value.allowedUsers : (eventUsers[primary] ?? value.allowedUsers);
   if (primary !== value.event) eventUsers[primary] = allowedUsers;
   const channels = eventChannelText({ ...value, event: primary, eventChannels }, primary);
+  const groups = eventGroupText({ ...value, event: primary, eventGroups }, primary);
   return {
     ...value,
     event: primary,
     events,
     allowedUsers,
     channels,
+    groups,
     eventUsers,
     eventChannels,
+    eventGroups,
+    eventIncludeBots,
+    eventDirectMessages,
+    eventQualifiers,
+    patternMode,
+    patternLocked,
     regex,
   };
 }
@@ -333,6 +387,97 @@ export function toggleTriggerEvent(
  */
 export function eventChannelText(value: TriggerFormValue, event: EditorEvent): string {
   return value.eventChannels?.[event] ?? value.channels;
+}
+
+/**
+ * Group ids one event listens to. Empty listens to every group.
+ *
+ * @param value - Current form
+ * @param event - Event being read or written
+ * @returns Comma-separated group ids
+ */
+export function eventGroupText(value: TriggerFormValue, event: EditorEvent): string {
+  return value.eventGroups?.[event] ?? value.groups ?? "";
+}
+
+/**
+ * Sets the groups one event listens to.
+ *
+ * @param value - Current form
+ * @param event - Event whose groups change
+ * @param groups - Comma-separated group ids, or empty for every group
+ * @returns The form with that list stored
+ */
+export function setEventGroups(
+  value: TriggerFormValue,
+  event: EditorEvent,
+  groups: string,
+): TriggerFormValue {
+  const eventGroups = { ...value.eventGroups, [event]: groups };
+  if (event !== value.event) return { ...value, eventGroups };
+  return { ...value, groups, eventGroups };
+}
+
+/**
+ * Whether one event runs for messages from other apps.
+ *
+ * @param value - Current form
+ * @param event - Event being read
+ * @returns True when that event includes bot messages
+ */
+export function eventBots(value: TriggerFormValue, event: EditorEvent): boolean {
+  const stored = value.eventIncludeBots?.[event];
+  if (stored !== undefined) return stored;
+  return event === "slack.message" ? value.includeBots : false;
+}
+
+/**
+ * Sets whether one event runs for messages from other apps.
+ *
+ * @param value - Current form
+ * @param event - Event whose bot filter changes
+ * @param includeBots - Whether messages from other apps run the automation
+ * @returns The form with that filter stored
+ */
+export function setEventBots(
+  value: TriggerFormValue,
+  event: EditorEvent,
+  includeBots: boolean,
+): TriggerFormValue {
+  const eventIncludeBots = { ...value.eventIncludeBots, [event]: includeBots };
+  if (event !== "slack.message") return { ...value, eventIncludeBots };
+  return { ...value, includeBots, eventIncludeBots };
+}
+
+/**
+ * Whether one event runs for a one-to-one direct message.
+ *
+ * @param value - Current form
+ * @param event - Event being read
+ * @returns True when that event includes direct messages
+ */
+export function eventDirect(value: TriggerFormValue, event: EditorEvent): boolean {
+  const stored = value.eventDirectMessages?.[event];
+  if (stored !== undefined) return stored;
+  return event === "slack.message" ? value.directMessages === true : false;
+}
+
+/**
+ * Sets whether one event runs for a one-to-one direct message.
+ *
+ * @param value - Current form
+ * @param event - Event whose direct-message filter changes
+ * @param directMessages - Whether a one-to-one message runs the automation
+ * @returns The form with that filter stored
+ */
+export function setEventDirect(
+  value: TriggerFormValue,
+  event: EditorEvent,
+  directMessages: boolean,
+): TriggerFormValue {
+  const eventDirectMessages = { ...value.eventDirectMessages, [event]: directMessages };
+  if (event !== "slack.message") return { ...value, eventDirectMessages };
+  return { ...value, directMessages, eventDirectMessages };
 }
 
 /**
@@ -415,6 +560,46 @@ export function setEventRegex(
 }
 
 /**
+ * Sets whether one event matches every line or any line.
+ *
+ * @param value - Current form
+ * @param event - Event whose pattern mode changes
+ * @param mode - `all` requires every line. `any` requires one line.
+ * @returns The form with that mode stored
+ */
+export function setEventPatternMode(
+  value: TriggerFormValue,
+  event: EditorEvent,
+  mode: "all" | "any",
+): TriggerFormValue {
+  return { ...value, patternMode: { ...value.patternMode, [event]: mode } };
+}
+
+/**
+ * Why a message pattern cannot be saved, when it cannot.
+ *
+ * @param value - Current form
+ * @returns The message, or undefined when every editable pattern is usable
+ */
+export function messagePatternError(value: TriggerFormValue): string | undefined {
+  for (const event of selectedTriggerEvents(value)) {
+    if (!eventEditsMessage(event) || value.patternLocked?.[event] === true) continue;
+    const field = value.regex?.[event];
+    if ((value.patternMode?.[event] ?? "all") === "any") {
+      const reason = containsAnyFieldError(field);
+      if (reason !== undefined) return reason;
+      continue;
+    }
+    try {
+      slackFiltersFromField(field);
+    } catch (cause) {
+      return cause instanceof Error ? cause.message : "Invalid message pattern.";
+    }
+  }
+  return undefined;
+}
+
+/**
  * Replaces a YAML node only when the new value differs, so comments on untouched nodes stay.
  *
  * @param document - YAML document being patched
@@ -422,7 +607,11 @@ export function setEventRegex(
  * @param value - Next value
  * @returns Nothing.
  */
-export function setIfChanged(document: Document, path: readonly string[], value: unknown): void {
+export function setIfChanged(
+  document: Document,
+  path: readonly (string | number)[],
+  value: unknown,
+): void {
   if (JSON.stringify(document.getIn(path)) !== JSON.stringify(value)) document.setIn(path, value);
 }
 
@@ -434,7 +623,11 @@ export function setIfChanged(document: Document, path: readonly string[], value:
  * @param value - Next value, or undefined to remove it
  * @returns Nothing.
  */
-export function setOptional(document: Document, path: readonly string[], value: unknown): void {
+export function setOptional(
+  document: Document,
+  path: readonly (string | number)[],
+  value: unknown,
+): void {
   if (value === undefined) deleteIfPresent(document, path);
   else setIfChanged(document, path, value);
 }
@@ -446,7 +639,7 @@ export function setOptional(document: Document, path: readonly string[], value: 
  * @param path - Node path
  * @returns Nothing.
  */
-export function deleteIfPresent(document: Document, path: readonly string[]): void {
+export function deleteIfPresent(document: Document, path: readonly (string | number)[]): void {
   if (document.hasIn(path)) document.deleteIn(path);
 }
 
@@ -477,48 +670,121 @@ export function commaSeparated(value: string): string[] {
 }
 
 /**
- * Message items one Slack event requires. An empty field removes `text` and `regex`.
+ * Message items one Slack or Telegram event requires.
  *
  * @param value - Current form
  * @param event - Event being written
  * @returns The filter keys that event should store, or nothing for other providers
  */
-function slackMessageFilters(
+function messageFilters(
   value: TriggerFormValue,
   event: EditorEvent,
-): ReturnType<typeof slackFiltersFromField> {
-  if (eventDefinition(event).provider !== "slack") return {};
-  return slackFiltersFromField(value.regex?.[event]);
+): {
+  text?: ReturnType<typeof slackFiltersFromField>["text"];
+  regex?: string[];
+  contains_any?: string[];
+} {
+  if (!eventEditsMessage(event) || value.patternLocked?.[event] === true) return {};
+  const field = value.regex?.[event];
+  if ((value.patternMode?.[event] ?? "all") === "any") {
+    const terms = containsAnyTerms(field);
+    return terms.length === 0 ? {} : { contains_any: terms };
+  }
+  return slackFiltersFromField(field);
 }
 
 /**
- * Writes `text` and `regex` for one Slack event.
+ * Writes the message pattern for one Slack or Telegram event.
  *
- * A field that still describes the stored clauses is left alone, so a save that did not edit
- * the message keeps the document's `regex` or `text` bytes. A changed field writes expressions
- * back to `regex` when every line is an expression, and writes `text` when any line is literal.
+ * A field that still describes the stored pattern is left alone, so a save that did not edit
+ * the message keeps `regex`, `text`, or `contains_any`. A pattern the field cannot show is
+ * left alone as well. A changed field writes `contains_any` when any line matches, and writes
+ * `regex` or `text` when every line has to match.
  *
  * @param document - YAML document being patched
- * @param event - Slack event to write
- * @param field - One item per line, when the form has it
+ * @param event - Event to write
+ * @param value - Current form
  * @returns Nothing.
  */
 function writeSlackMessageField(
   document: Document,
   event: EditorEvent,
-  field: string | undefined,
+  value: TriggerFormValue,
 ): void {
+  const filters = readFilters(document, event);
+  const projected = projectMessagePattern(filters);
+  if (projected.locked || value.patternLocked?.[event] === true) return;
+  const field = value.regex?.[event] ?? "";
+  const mode = value.patternMode?.[event] ?? projected.mode;
+  if (sameMessagePattern(field, mode, projected)) return;
   const textPath = ["on", event, "filters", "text"] as const;
   const regexPath = ["on", event, "filters", "regex"] as const;
-  const projected = slackMessageFieldText({
-    text: storedFilterValue(document.getIn(textPath)),
-    regex: storedFilterValue(document.getIn(regexPath)),
-  });
-  if (projected === undefined) return;
-  if (sameSlackMessageField(field, projected)) return;
-  const filters = slackFiltersFromField(field);
-  setOptional(document, textPath, filters.text);
-  setOptional(document, regexPath, filters.regex);
+  const anyPath = ["on", event, "filters", "contains_any"] as const;
+  if (mode === "any") {
+    const terms = containsAnyTerms(field);
+    setOptional(document, textPath, undefined);
+    setOptional(document, regexPath, undefined);
+    setOptional(document, anyPath, terms.length === 0 ? undefined : terms);
+  } else {
+    const written = slackFiltersFromField(field);
+    setOptional(document, textPath, written.text);
+    setOptional(document, regexPath, written.regex);
+    setOptional(document, anyPath, undefined);
+  }
+  deleteIfPresent(document, ["on", event, "filters", "pattern"]);
+  deleteIfPresent(document, ["on", event, "filters", "contains"]);
+  deleteIfPresent(document, ["on", event, "filters", "contains_all"]);
+}
+
+/**
+ * Event filters as plain JSON.
+ *
+ * @param document - YAML document being read
+ * @param event - Event whose filters to read
+ * @returns The filter map, or an empty map when the event has none
+ */
+function readFilters(document: Document, event: EditorEvent): Record<string, unknown> {
+  const value = storedFilterValue(document.getIn(["on", event, "filters"]));
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+  const record: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) record[key] = entry;
+  return record;
+}
+
+/**
+ * Writes a connection, or leaves an omitted one omitted.
+ *
+ * @param document - YAML document being patched
+ * @param event - Event to write
+ * @param connection - Connection slug, or blank when the event has none
+ * @returns Nothing.
+ */
+function writeConnection(document: Document, event: EditorEvent, connection: string): void {
+  const path = ["on", event, "connection"] as const;
+  const next = blankToUndefined(connection);
+  const current = storedFilterValue(document.getIn(path));
+  const currentText = typeof current === "string" ? current : undefined;
+  if (currentText === next) return;
+  setOptional(document, path, next);
+}
+
+/**
+ * Writes a boolean filter without turning an omitted flag into `false`, or an explicit
+ * `false` into an omission, when the form did not change it.
+ *
+ * @param document - YAML document being patched
+ * @param path - Filter path
+ * @param next - Whether the form has the flag on
+ * @returns Nothing.
+ */
+function writeBooleanFlag(document: Document, path: readonly string[], next: boolean): void {
+  const current = storedFilterValue(document.getIn(path));
+  if (next) {
+    if (current === true) return;
+    setIfChanged(document, path, true);
+    return;
+  }
+  if (current === true) deleteIfPresent(document, path);
 }
 
 /**
@@ -547,6 +813,28 @@ function sameSlackMessageField(field: string | undefined, projected: string): bo
     JSON.stringify(parseSlackMessageField(field ?? "")) ===
     JSON.stringify(parseSlackMessageField(projected))
   );
+}
+
+/**
+ * Whether the message field still describes the pattern the document already stores.
+ *
+ * @param field - Current field text
+ * @param mode - Current match mode
+ * @param projected - Pattern read from the document
+ * @returns True when a save should leave the pattern keys untouched
+ */
+function sameMessagePattern(
+  field: string,
+  mode: "all" | "any",
+  projected: ReturnType<typeof projectMessagePattern>,
+): boolean {
+  if (mode !== projected.mode) return false;
+  if (mode === "any") {
+    return (
+      JSON.stringify(containsAnyTerms(field)) === JSON.stringify(containsAnyTerms(projected.text))
+    );
+  }
+  return sameSlackMessageField(field, projected.text);
 }
 
 /**
@@ -597,10 +885,35 @@ export function readQualifiers(
  * @param event - Event being written
  * @returns Qualifiers that event owns
  */
+/**
+ * Sets one qualifier on one event. The primary event also updates `qualifiers`.
+ *
+ * @param value - Current form
+ * @param event - Event whose qualifier changes
+ * @param key - Qualifier to write
+ * @param next - The new value
+ * @returns The form with that qualifier stored
+ */
+export function setEventQualifier(
+  value: TriggerFormValue,
+  event: EditorEvent,
+  key: QualifierKey,
+  next: string,
+): TriggerFormValue {
+  const eventQualifiers = {
+    ...value.eventQualifiers,
+    [event]: { ...value.eventQualifiers?.[event], [key]: next },
+  };
+  if (event !== value.event) return { ...value, eventQualifiers };
+  return { ...value, qualifiers: { ...value.qualifiers, [key]: next }, eventQualifiers };
+}
+
 function authoredQualifiers(value: TriggerFormValue, event: EditorEvent): QualifierValues {
+  const source =
+    event === value.event ? value.qualifiers : (value.eventQualifiers?.[event] ?? value.qualifiers);
   const filters: QualifierValues = {};
   for (const qualifier of eventDefinition(event).qualifiers) {
-    const selection = value.qualifiers[qualifier.key];
+    const selection = source[qualifier.key];
     if (selection !== undefined) filters[qualifier.key] = selection.trim();
   }
   return filters;

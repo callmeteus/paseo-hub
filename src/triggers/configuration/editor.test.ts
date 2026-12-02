@@ -401,10 +401,13 @@ run:
   prompt: Reply.
 `;
     const projection = projectTriggerForm(yaml);
-    expect(projection).toEqual({
-      status: "yaml_only",
-      reason: "A message pattern cannot be edited in the form.",
-    });
+    expect(projection.status).toBe("editable");
+    if (projection.status !== "editable") return;
+    expect(projection.value.patternLocked?.["slack.message"]).toBe(true);
+    expect(patchTriggerYaml(yaml, projection.value)).toBe(yaml);
+    const renamed = patchTriggerYaml(yaml, { ...projection.value, name: "renamed" });
+    expect(renamed).toContain("name: renamed");
+    expect(renamed).toContain("regex: not a literal the form can show");
   });
 
   test("removes regex when the pattern field is cleared", () => {
@@ -483,45 +486,13 @@ run:
   prompt: Reply.
 `;
     const projection = projectTriggerForm(yaml);
-    expect(projection).toEqual({
-      status: "yaml_only",
-      reason: "A message pattern cannot be edited in the form.",
-    });
-    const merged = mergeTriggerForm(yaml, {
-      name: "wrapped",
-      enabled: true,
-      event: "slack.message",
-      events: ["slack.message"],
-      includeBots: false,
-      connection: "slack-office",
-      allowedUsers: "*",
-      qualifiers: {},
-      daemon: "office",
-      cwd: "/workspace",
-      agent: "cursor",
-      mode: "agent",
-      thinkingOptionId: "",
-      cursorFast: "",
-      providerOptions: "",
-      continuationMode: "conversation",
-      continuationKey: "",
-      maxRuntime: "2h",
-      idleTimeout: "10m",
-      githubConnection: "",
-      githubRepositories: "",
-      githubPermissions: "",
-      githubDuration: "1h",
-      prompt: textInstructions("Reply."),
-      slackAgent: blankSlackAgentDraft(),
-      guardrails: [],
-      worktree: emptyWorktree(),
-      channels: "",
-      webhookSecret: "",
-    });
-    expect(merged).toEqual({
-      status: "incomplete",
-      reason: "A message pattern cannot be edited in the form.",
-    });
+    expect(projection.status).toBe("editable");
+    if (projection.status !== "editable") return;
+    expect(projection.value.patternLocked?.["slack.message"]).toBe(true);
+    expect(patchTriggerYaml(yaml, projection.value)).toBe(yaml);
+    const renamed = patchTriggerYaml(yaml, { ...projection.value, name: "renamed" });
+    expect(renamed).toContain("name: renamed");
+    expect(renamed).toContain("a\\nb");
   });
 
   test("adds a second Slack event without dropping the first", () => {

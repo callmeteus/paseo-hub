@@ -45,6 +45,29 @@ export interface MessageCatalog {
   "contract.invalidState": (params: MessageParams) => string;
   /** Agent-facing refusal when a thread guard matched before a reply. */
   "reply.guard": (params: MessageParams) => string;
+  "trigger.pattern.label": (params: MessageParams) => string;
+  "trigger.pattern.locked": (params: MessageParams) => string;
+  "trigger.pattern.modeAll": (params: MessageParams) => string;
+  "trigger.pattern.modeAny": (params: MessageParams) => string;
+  "trigger.pattern.descriptionAll": (params: MessageParams) => string;
+  "trigger.pattern.descriptionAny": (params: MessageParams) => string;
+  "trigger.locale.label": (params: MessageParams) => string;
+  "trigger.locale.description": (params: MessageParams) => string;
+  "trigger.locale.default": (params: MessageParams) => string;
+  "trigger.locale.en": (params: MessageParams) => string;
+  "trigger.locale.pt": (params: MessageParams) => string;
+  "trigger.outputs.title": (params: MessageParams) => string;
+  "trigger.outputs.description": (params: MessageParams) => string;
+  "trigger.outputs.type": (params: MessageParams) => string;
+  "trigger.outputs.max": (params: MessageParams) => string;
+  "trigger.outputs.required": (params: MessageParams) => string;
+  "trigger.outputs.requiredDescription": (params: MessageParams) => string;
+  "trigger.outputs.add": (params: MessageParams) => string;
+  "trigger.outputs.remove": (params: MessageParams) => string;
+  "trigger.groups.label": (params: MessageParams) => string;
+  "trigger.groups.description": (params: MessageParams) => string;
+  "trigger.connection.optional": (params: MessageParams) => string;
+  "trigger.connection.organizationBot": (params: MessageParams) => string;
 }
 
 export type MessageKey = keyof MessageCatalog;
@@ -88,6 +111,34 @@ export const en: MessageCatalog = {
     `State must be one of ${String(params["states"] ?? "")}. Rewrite the final reply.`,
   "reply.guard": () =>
     "A newer message in the thread matched the configured condition. The reply was not sent and the execution ended.",
+  "trigger.pattern.label": () => "Patterns",
+  "trigger.pattern.locked": () => "This pattern stays in the YAML. The form leaves it unchanged.",
+  "trigger.pattern.modeAll": () => "Every line",
+  "trigger.pattern.modeAny": () => "Any line",
+  "trigger.pattern.descriptionAll": () =>
+    "One item per line. A line is literal text. Start a line with regex: to use a regular expression. Every line has to match. Leave empty to match any message.",
+  "trigger.pattern.descriptionAny": () =>
+    "One term per line. The message matches when it contains any term.",
+  "trigger.locale.label": () => "Locale",
+  "trigger.locale.description": () =>
+    "Language of the system messages this automation posts. Default is English.",
+  "trigger.locale.default": () => "Default",
+  "trigger.locale.en": () => "English",
+  "trigger.locale.pt": () => "Português (Brasil)",
+  "trigger.outputs.title": () => "Outputs",
+  "trigger.outputs.description": () =>
+    "What this run may post. Leave the maximum empty for no limit.",
+  "trigger.outputs.type": () => "Output",
+  "trigger.outputs.max": () => "Maximum",
+  "trigger.outputs.required": () => "Required",
+  "trigger.outputs.requiredDescription": () => "The run fails when this output is missing.",
+  "trigger.outputs.add": () => "Add output",
+  "trigger.outputs.remove": () => "Remove output",
+  "trigger.groups.label": () => "Groups",
+  "trigger.groups.description": () =>
+    "Comma-separated chat ids. Leave empty to include every group.",
+  "trigger.connection.optional": () => "Leave empty to use the organization's bot.",
+  "trigger.connection.organizationBot": () => "Organization bot",
 };
 
 export const ptBR: MessageCatalog = {
@@ -122,6 +173,34 @@ export const ptBR: MessageCatalog = {
     `O estado precisa ser um de ${String(params["states"] ?? "")}. Reescreva a reply final.`,
   "reply.guard": () =>
     "Uma mensagem mais nova na thread casou com a condição configurada. A reply não foi enviada e a execução terminou.",
+  "trigger.pattern.label": () => "Padrões",
+  "trigger.pattern.locked": () => "Esse padrão fica no YAML. O formulário não altera.",
+  "trigger.pattern.modeAll": () => "Todas as linhas",
+  "trigger.pattern.modeAny": () => "Qualquer linha",
+  "trigger.pattern.descriptionAll": () =>
+    "Um item por linha. Uma linha é texto literal. Comece a linha com regex: para uma expressão regular. Todas as linhas precisam casar. Vazio casa com qualquer mensagem.",
+  "trigger.pattern.descriptionAny": () =>
+    "Um termo por linha. A mensagem casa quando contém qualquer termo.",
+  "trigger.locale.label": () => "Idioma",
+  "trigger.locale.description": () =>
+    "Idioma das mensagens de sistema que esta automação envia. O padrão é inglês.",
+  "trigger.locale.default": () => "Padrão",
+  "trigger.locale.en": () => "Inglês",
+  "trigger.locale.pt": () => "Português (Brasil)",
+  "trigger.outputs.title": () => "Saídas",
+  "trigger.outputs.description": () =>
+    "O que esta execução pode publicar. Deixe o máximo vazio para não ter limite.",
+  "trigger.outputs.type": () => "Saída",
+  "trigger.outputs.max": () => "Máximo",
+  "trigger.outputs.required": () => "Obrigatória",
+  "trigger.outputs.requiredDescription": () => "A execução falha se esta saída faltar.",
+  "trigger.outputs.add": () => "Adicionar saída",
+  "trigger.outputs.remove": () => "Remover saída",
+  "trigger.groups.label": () => "Grupos",
+  "trigger.groups.description": () =>
+    "Ids de conversa separados por vírgula. Vazio inclui todos os grupos.",
+  "trigger.connection.optional": () => "Deixe vazio para usar o bot da organização.",
+  "trigger.connection.organizationBot": () => "Bot da organização",
 };
 
 export const catalogs: Readonly<Record<Locale, MessageCatalog>> = {
@@ -147,6 +226,29 @@ export const MESSAGE_KEYS: readonly MessageKey[] = [
   "contract.missingFields",
   "contract.invalidState",
   "reply.guard",
+  "trigger.pattern.label",
+  "trigger.pattern.locked",
+  "trigger.pattern.modeAll",
+  "trigger.pattern.modeAny",
+  "trigger.pattern.descriptionAll",
+  "trigger.pattern.descriptionAny",
+  "trigger.locale.label",
+  "trigger.locale.description",
+  "trigger.locale.default",
+  "trigger.locale.en",
+  "trigger.locale.pt",
+  "trigger.outputs.title",
+  "trigger.outputs.description",
+  "trigger.outputs.type",
+  "trigger.outputs.max",
+  "trigger.outputs.required",
+  "trigger.outputs.requiredDescription",
+  "trigger.outputs.add",
+  "trigger.outputs.remove",
+  "trigger.groups.label",
+  "trigger.groups.description",
+  "trigger.connection.optional",
+  "trigger.connection.organizationBot",
 ];
 
 /**

@@ -9,10 +9,13 @@ import {
 } from "../slack/agent-block.js";
 import {
   instructionError,
+  outputDraftError,
+  projectOutputs,
   instructionsDocument,
   projectInstructions,
   textInstructions,
   type InstructionDraft,
+  type OutputDraft,
 } from "./form-drafts.js";
 import { isEnvReaction, trueBranch, type TriggerReaction } from "./schema.js";
 
@@ -44,6 +47,8 @@ export interface AgentFields {
   maxRuntime: string;
   idleTimeout: string;
   slackAgent: SlackAgentDraft;
+  /** `outputs`. Absent while a reaction was created before the field existed. */
+  outputs?: OutputDraft[];
 }
 
 export namespace ReactionFlow {
@@ -538,6 +543,7 @@ function agentFieldsFromReaction(
     maxRuntime: reaction.max_runtime,
     idleTimeout: reaction.idle_timeout,
     slackAgent: projectSlackAgentDraft(reaction.slack_agent),
+    outputs: projectOutputs(reaction.outputs),
   };
 }
 
@@ -558,6 +564,7 @@ function blankAgentFields(): AgentFields {
     maxRuntime: "2h",
     idleTimeout: "10m",
     slackAgent: blankSlackAgentDraft(),
+    outputs: [],
   };
 }
 
@@ -600,6 +607,7 @@ function blankAgent(existing: readonly ReactionFlow.Reaction[]): ReactionFlow.Ag
     githubPermissions: "",
     githubDuration: "",
     providerOptions: "",
+    outputs: [],
   };
 }
 
@@ -663,6 +671,8 @@ function agentErrors(
       found[`flow.${reaction.id}.githubPermissions`] = "GitHub permissions must be valid JSON.";
     }
   }
+  const outputs = outputDraftError(reaction.outputs);
+  if (outputs !== undefined) found[`flow.${reaction.id}.outputs`] = outputs;
   if (eventsAllowSlackAgent(events)) {
     Object.assign(
       found,
@@ -775,6 +785,20 @@ function slackAgentYaml(
   return block === undefined ? {} : { slack_agent: block };
 }
 
+function isOutputDraftList(value: unknown): value is OutputDraft[] {
+  return Array.isArray(value) && value.every(isOutputDraft);
+}
+
+function isOutputDraft(value: unknown): value is OutputDraft {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value["type"] === "string" &&
+    typeof value["max"] === "string" &&
+    typeof value["required"] === "boolean" &&
+    typeof value["extra"] === "string"
+  );
+}
+
 function isSlackAgentDraft(value: unknown): value is SlackAgentDraft {
   if (typeof value !== "object" || value === null) return false;
   if (!("enabled" in value) || typeof value.enabled !== "boolean") return false;
@@ -860,6 +884,8 @@ function applyPatch(reaction: ReactionFlow.Reaction, patch: object): ReactionFlo
   if (prompt !== undefined) next.prompt = prompt;
   const slackAgent = ownValue(patch, "slackAgent");
   if (isSlackAgentDraft(slackAgent)) next.slackAgent = slackAgent;
+  const outputs = ownValue(patch, "outputs");
+  if (isOutputDraftList(outputs)) next.outputs = outputs;
   for (const field of [
     "agent",
     "mode",

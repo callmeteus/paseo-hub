@@ -7,19 +7,24 @@ import {
 import { ContinuationSchema } from "../continuation.js";
 import { parseDocument, stringify, type Document } from "yaml";
 import { z } from "zod";
+import { LocaleSchema } from "../../i18n/messages.js";
 import {
   guardrailError,
   guardrailsDocument,
   instructionError,
   instructionsDocument,
+  outputDraftError,
+  outputsDocument,
   projectGuardrails,
   projectInstructions,
+  projectOutputs,
   projectWorktree,
   textInstructions,
   worktreeDocument,
   worktreeError,
   type GuardrailDraft,
   type InstructionDraft,
+  type OutputDraft,
   type WorktreeDraft,
 } from "./form-drafts.js";
 import {
@@ -40,6 +45,7 @@ import {
 
 import {
   eventDefinition,
+  eventEditsMessage,
   isEditorEvent,
   type EditorEvent,
   type QualifierKey,
@@ -52,7 +58,11 @@ import {
   cursorFastValue,
   deleteIfPresent,
   eventAudience,
+  eventBots,
+  eventDirect,
+  eventGroupText,
   formEventDefinition,
+  messagePatternError,
   projectEditorEvents,
   type ProjectedEvents,
   readQualifiers,
@@ -68,9 +78,9 @@ export interface TriggerFormValue {
   event: EditorEvent;
   /** Every event this trigger runs for. The first one is `event`. */
   events: EditorEvent[];
-  /** Slack messages from other apps. Written on `slack.message` only. */
+  /** Slack and Telegram messages from other apps. The primary message event also uses this. */
   includeBots: boolean;
-  /** A one-to-one Slack direct message can run `slack.message`. Off when omitted. */
+  /** A one-to-one direct message can run the primary message event. Off when omitted. */
   directMessages?: boolean;
   connection: string;
   allowedUsers: string;
@@ -78,11 +88,24 @@ export interface TriggerFormValue {
   eventUsers?: Partial<Record<EditorEvent, string>>;
   /** Channel ids each event listens to. The primary event also uses `channels`. */
   eventChannels?: Partial<Record<EditorEvent, string>>;
+  /** Telegram group ids each event listens to. The primary event also uses `groups`. */
+  groups?: string;
+  eventGroups?: Partial<Record<EditorEvent, string>>;
+  /** Bot messages per event. `includeBots` mirrors `slack.message` when that event is selected. */
+  eventIncludeBots?: Partial<Record<EditorEvent, boolean>>;
+  /** Direct messages per event. `directMessages` mirrors `slack.message`. */
+  eventDirectMessages?: Partial<Record<EditorEvent, boolean>>;
+  /** Qualifiers per event. The primary event also uses `qualifiers`. */
+  eventQualifiers?: Partial<Record<EditorEvent, QualifierValues>>;
   /**
-   * One Slack message item per line. A line that starts with `regex:` is an expression.
-   * Any other line is literal text. Every line has to match that event's message.
+   * One message item per line. A line that starts with `regex:` is an expression.
+   * Any other line is literal text. Every line has to match when the mode is `all`.
    */
   regex?: Partial<Record<EditorEvent, string>>;
+  /** `any` matches one line. `all` matches every line. */
+  patternMode?: Partial<Record<EditorEvent, "all" | "any">>;
+  /** Patterns the form shows a note for and does not write. */
+  patternLocked?: Partial<Record<EditorEvent, boolean>>;
   qualifiers: QualifierValues;
   recurrence?: Recurrence;
   daemon: string;
@@ -109,6 +132,10 @@ export interface TriggerFormValue {
   guardrails: GuardrailDraft[];
   /** `run.target.worktree`. An empty mode omits the field. */
   worktree: WorktreeDraft;
+  /** `run.locale`. Empty omits the field, and system messages stay in English. */
+  locale?: string;
+  /** `run.outputs` on a single agent. Empty omits the field. Reaction flows keep grants on each agent. */
+  outputs?: OutputDraft[];
   channels: string;
   webhookSecret: string;
   /** Ordered reactions. Absent while the trigger is still the single agent above. */
@@ -164,12 +191,9 @@ function projectFlowForm(
       enabled: trigger.enabled,
       event,
       events: projected.events,
-      includeBots: projected.includeBots,
-      directMessages: projected.directMessages,
-      eventUsers: projected.eventUsers,
-      eventChannels: projected.eventChannels,
-      regex: projected.regex,
+      ...eventProjectionFields(projected),
       ...eventFormFields(event, definition),
+      locale: trigger.run.locale ?? "",
       daemon: trigger.run.target.daemon,
       cwd: trigger.run.target.cwd,
       worktree: projectWorktree(trigger.run.target.worktree),
@@ -201,13 +225,40 @@ function toFormValue(
     enabled: trigger.enabled,
     event,
     events: projected.events,
+    ...eventProjectionFields(projected),
+    ...eventFormFields(event, definition),
+    ...runFormFields(run, agent),
+  };
+}
+
+function eventProjectionFields(
+  projected: ProjectedEvents,
+): Pick<
+  TriggerFormValue,
+  | "includeBots"
+  | "directMessages"
+  | "eventUsers"
+  | "eventChannels"
+  | "eventGroups"
+  | "eventIncludeBots"
+  | "eventDirectMessages"
+  | "eventQualifiers"
+  | "regex"
+  | "patternMode"
+  | "patternLocked"
+> {
+  return {
     includeBots: projected.includeBots,
     directMessages: projected.directMessages,
     eventUsers: projected.eventUsers,
     eventChannels: projected.eventChannels,
+    eventGroups: projected.eventGroups,
+    eventIncludeBots: projected.eventIncludeBots,
+    eventDirectMessages: projected.eventDirectMessages,
+    eventQualifiers: projected.eventQualifiers,
     regex: projected.regex,
-    ...eventFormFields(event, definition),
-    ...runFormFields(run, agent),
+    patternMode: projected.patternMode,
+    patternLocked: projected.patternLocked,
   };
 }
 
@@ -216,7 +267,13 @@ function eventFormFields(
   definition: TriggerDocument["on"][string],
 ): Pick<
   TriggerFormValue,
-  "connection" | "allowedUsers" | "qualifiers" | "recurrence" | "channels" | "webhookSecret"
+  | "connection"
+  | "allowedUsers"
+  | "qualifiers"
+  | "recurrence"
+  | "channels"
+  | "groups"
+  | "webhookSecret"
 > {
   return {
     connection: definition.connection ?? "",
@@ -224,6 +281,7 @@ function eventFormFields(
     qualifiers: readQualifiers(event, definition.filters),
     recurrence: definition.recurrence ?? DEFAULT_RECURRENCE,
     channels: definition.filters?.channels?.join(", ") ?? "",
+    groups: definition.filters?.groups?.join(", ") ?? "",
     webhookSecret: definition.filters?.webhook_secret ?? "",
   };
 }
@@ -254,6 +312,8 @@ function runFormFields(
   | "guardrails"
   | "worktree"
   | "slackAgent"
+  | "locale"
+  | "outputs"
 > {
   return {
     daemon: run.target.daemon,
@@ -276,6 +336,8 @@ function runFormFields(
     guardrails: projectGuardrails(run.guardrails),
     worktree: projectWorktree(run.target.worktree),
     slackAgent: projectSlackAgentDraft(run.slack_agent),
+    locale: run.locale ?? "",
+    outputs: projectOutputs(run.outputs),
   };
 }
 
@@ -317,6 +379,7 @@ export function patchTriggerYaml(yaml: string, value: TriggerFormValue): string 
 
   setIfChanged(document, ["run", "target", "daemon"], value.daemon);
   setIfChanged(document, ["run", "target", "cwd"], value.cwd);
+  writeLocale(document, projection.value.locale, value.locale);
   writeWhenChanged(
     document,
     ["run", "target", "worktree"],
@@ -365,7 +428,36 @@ export function patchTriggerYaml(yaml: string, value: TriggerFormValue): string 
     instructionsDocument(value.prompt),
   );
   writeSlackAgent(document, projection.value, value, previousEvents, nextEvents);
+  if (value.outputs !== undefined) {
+    writeWhenChanged(
+      document,
+      ["run", "outputs"],
+      projection.value.outputs ?? [],
+      value.outputs,
+      outputsDocument(value.outputs),
+    );
+  }
   return document.toString({ lineWidth: 0 });
+}
+
+/**
+ * Writes `run.locale` when the form changed it. An empty field removes the key.
+ *
+ * @param document - YAML document being patched
+ * @param previous - Locale loaded from the document
+ * @param next - Locale the form is saving
+ * @returns Nothing.
+ */
+function writeLocale(
+  document: Document,
+  previous: string | undefined,
+  next: string | undefined,
+): void {
+  if (next === undefined) return;
+  const before = blankToUndefined(previous ?? "");
+  const after = blankToUndefined(next);
+  if (before === after) return;
+  setOptional(document, ["run", "locale"], after);
 }
 
 /**
@@ -496,7 +588,21 @@ function legacyRun(value: TriggerFormValue) {
     ...(guardrails === undefined ? {} : { guardrails }),
     prompt: instructionsDocument(value.prompt),
     ...authoredSlackAgent(value),
+    ...authoredLocale(value),
+    ...authoredOutputs(value),
   };
+}
+
+function authoredLocale(value: TriggerFormValue): { locale: string } | Record<string, never> {
+  const locale = blankToUndefined(value.locale ?? "");
+  return locale === undefined ? {} : { locale };
+}
+
+function authoredOutputs(
+  value: TriggerFormValue,
+): { outputs: Record<string, unknown> } | Record<string, never> {
+  const outputs = outputsDocument(value.outputs);
+  return outputs === undefined ? {} : { outputs };
 }
 
 function authoredSlackAgent(
@@ -522,6 +628,7 @@ function flowRun(value: TriggerFormValue) {
       idleTimeout: value.idleTimeout,
       events: selectedTriggerEvents(value),
     }),
+    ...authoredLocale(value),
     ...(guardrails === undefined ? {} : { guardrails }),
   };
 }
@@ -545,20 +652,75 @@ const LEGACY_RUN_KEYS = [
 function writeReactionFlow(document: Document, value: TriggerFormValue): void {
   if (value.flow === undefined) return;
   const preserved = preservedById(document, value.flow);
-  for (const key of LEGACY_RUN_KEYS) deleteIfPresent(document, ["run", key]);
+  const alreadyFlow = document.hasIn(["run", "reactions"]);
+  for (const key of LEGACY_RUN_KEYS) {
+    // Each agent already has its deadline. A run-level deadline that arrived with the flow stays.
+    if (alreadyFlow && key === "max_runtime") continue;
+    deleteIfPresent(document, ["run", key]);
+  }
   deleteIfPresent(document, ["run", "slack_agent"]);
-  setIfChanged(
-    document,
-    ["run", "reactions"],
-    mergePreserved(
-      ReactionFlow.toYaml(value.flow, {
-        maxRuntime: value.maxRuntime,
-        idleTimeout: value.idleTimeout,
-        events: selectedTriggerEvents(value),
-      }),
-      preserved,
-    ),
+  const reactions = mergePreserved(
+    ReactionFlow.toYaml(value.flow, {
+      maxRuntime: value.maxRuntime,
+      idleTimeout: value.idleTimeout,
+      events: selectedTriggerEvents(value),
+    }),
+    preserved,
   );
+  // Outputs are applied on the plain value. Setting them afterwards walks a node the
+  // YAML document has not turned into a collection yet.
+  applyOutputDrafts(reactions, value.flow);
+  setIfChanged(document, ["run", "reactions"], reactions);
+}
+
+/**
+ * Replaces an agent reaction's `outputs` when that draft changed.
+ * An unchanged draft keeps the object copied from the document, including keys the form does not draw.
+ *
+ * @param reactions - Reaction list about to be written
+ * @param flow - Reactions the form is saving
+ * @returns Nothing.
+ */
+function applyOutputDrafts(reactions: unknown, flow: readonly ReactionFlow.Reaction[]): void {
+  if (!Array.isArray(reactions)) return;
+  const drafts = new Map<string, ReactionFlow.Agent["outputs"]>();
+  collectOutputDrafts(flow, drafts);
+  for (const reaction of reactions) {
+    if (!isRecord(reaction)) continue;
+    const id = reaction["id"];
+    if (typeof id === "string") writeDraftOutputs(reaction, drafts.get(id));
+    const branch = reaction["if"];
+    if (!isRecord(branch)) continue;
+    applyOutputDrafts(branch["then"], flow);
+    applyOutputDrafts(branch["else"], flow);
+  }
+}
+
+function writeDraftOutputs(
+  reaction: Record<string, unknown>,
+  draft: ReactionFlow.Agent["outputs"],
+): void {
+  if (draft === undefined) return;
+  if (JSON.stringify(projectOutputs(reaction["outputs"])) === JSON.stringify(draft)) return;
+  const next = outputsDocument(draft);
+  if (next === undefined) {
+    delete reaction["outputs"];
+    return;
+  }
+  reaction["outputs"] = next;
+}
+
+function collectOutputDrafts(
+  flow: readonly ReactionFlow.Reaction[],
+  drafts: Map<string, ReactionFlow.Agent["outputs"]>,
+): void {
+  for (const reaction of flow) {
+    if (reaction.type === "agent") drafts.set(reaction.id, reaction.outputs);
+    else if (reaction.type === "if") {
+      collectOutputDrafts(reaction.then, drafts);
+      collectOutputDrafts(reaction.else, drafts);
+    }
+  }
 }
 
 function restorePreservedAgent(document: Document): void {
@@ -718,17 +880,20 @@ export function triggerFormErrors(value: TriggerFormValue): TriggerFieldErrors {
   else if (!IDENTIFIER.test(name)) {
     errors.name = "Use lowercase letters, digits, and hyphens, starting with a letter.";
   }
-  if (eventDefinition(value.event).origin === "provider") {
-    if (value.connection.trim().length === 0) errors.connection = "Connection is required.";
+  if (
+    eventDefinition(value.event).connection === "required" &&
+    value.connection.trim().length === 0
+  ) {
+    errors.connection = "Connection is required.";
   }
-  Object.assign(errors, audienceErrors(value));
-  for (const qualifier of eventDefinition(value.event).qualifiers) {
-    const selection = value.qualifiers[qualifier.key];
-    if (qualifier.required && (selection === undefined || selection.trim().length === 0)) {
-      errors[`qualifiers.${qualifier.key}`] = `${qualifier.label} is required.`;
-    }
-  }
-  Object.assign(errors, webhookErrors(value), recurrenceErrors(value));
+  Object.assign(
+    errors,
+    audienceErrors(value),
+    qualifierErrors(value),
+    webhookErrors(value),
+    recurrenceErrors(value),
+    messageAndGrantErrors(value),
+  );
   if (value.daemon.trim().length === 0) errors.daemon = "Daemon is required.";
   Object.assign(errors, workingDirectoryErrors(value), runConstraintErrors(value));
   if (value.flow !== undefined) {
@@ -750,6 +915,40 @@ export function triggerFormErrors(value: TriggerFormValue): TriggerFieldErrors {
   if (eventsAllowSlackAgent(selectedTriggerEvents(value))) {
     Object.assign(errors, slackAgentDraftErrors(value.slackAgent, "slackAgent"));
   }
+  return errors;
+}
+
+function qualifierErrors(value: TriggerFormValue): TriggerFieldErrors {
+  const errors: TriggerFieldErrors = {};
+  for (const event of selectedTriggerEvents(value)) {
+    const source =
+      event === value.event
+        ? value.qualifiers
+        : (value.eventQualifiers?.[event] ?? value.qualifiers);
+    for (const qualifier of eventDefinition(event).qualifiers) {
+      const selection = source[qualifier.key];
+      if (qualifier.required && (selection === undefined || selection.trim().length === 0)) {
+        errors[`qualifiers.${qualifier.key}`] = `${qualifier.label} is required.`;
+      }
+    }
+  }
+  return errors;
+}
+
+function messageAndGrantErrors(value: TriggerFormValue): TriggerFieldErrors {
+  const errors: TriggerFieldErrors = {};
+  const pattern = messagePatternError(value);
+  if (pattern !== undefined) errors.regex = pattern;
+  if (
+    value.locale !== undefined &&
+    value.locale !== "" &&
+    !LocaleSchema.safeParse(value.locale).success
+  ) {
+    errors.locale = "Locale must be en or pt-BR.";
+  }
+  if (value.flow !== undefined) return errors;
+  const outputs = outputDraftError(value.outputs);
+  if (outputs !== undefined) errors.outputs = outputs;
   return errors;
 }
 
@@ -872,17 +1071,50 @@ export function changeTriggerEvent(value: TriggerFormValue, event: EditorEvent):
     event === "webhook.received" && value.webhookSecret.trim().length === 0
       ? createWebhookSecret()
       : value.webhookSecret;
-  // Message patterns belong to the event that moved. A different provider does not keep them.
-  const carriedPatterns = sameProvider && next.provider === "slack";
   return {
     ...value,
+    ...carriedEventFields(value, event, next.provider, sameProvider),
     event,
     events: [event],
-    eventUsers: { [event]: value.allowedUsers },
-    regex: carriedPatterns ? { [event]: value.regex?.[value.event] ?? "" } : {},
+    eventQualifiers: { [event]: qualifiers },
     qualifiers,
     connection: sameProvider ? value.connection : "",
     webhookSecret,
+  };
+}
+
+function carriedEventFields(
+  value: TriggerFormValue,
+  event: EditorEvent,
+  provider: ReturnType<typeof eventDefinition>["provider"],
+  sameProvider: boolean,
+): Pick<
+  TriggerFormValue,
+  | "eventUsers"
+  | "eventChannels"
+  | "eventGroups"
+  | "groups"
+  | "eventIncludeBots"
+  | "eventDirectMessages"
+  | "regex"
+  | "patternMode"
+  | "patternLocked"
+> {
+  // Message patterns belong to the event that moved. A different provider does not keep them.
+  const carriedPatterns = sameProvider && eventEditsMessage(event);
+  return {
+    eventUsers: { [event]: value.allowedUsers },
+    eventChannels: sameProvider && provider === "slack" ? { [event]: value.channels } : {},
+    eventGroups:
+      sameProvider && provider === "telegram"
+        ? { [event]: eventGroupText(value, value.event) }
+        : {},
+    groups: sameProvider && provider === "telegram" ? (value.groups ?? "") : "",
+    eventIncludeBots: { [event]: eventBots(value, value.event) },
+    eventDirectMessages: { [event]: eventDirect(value, value.event) },
+    regex: carriedPatterns ? { [event]: value.regex?.[value.event] ?? "" } : {},
+    patternMode: carriedPatterns ? { [event]: value.patternMode?.[value.event] ?? "all" } : {},
+    patternLocked: {},
   };
 }
 
