@@ -1,4 +1,4 @@
-import { createServer, type IncomingMessage, type Server } from "node:http";
+import { createServer, request as httpRequest, type IncomingMessage, type Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { z } from "zod";
@@ -183,24 +183,51 @@ export class HubFaultProxy {
     request: IncomingMessage,
     response: import("node:http").ServerResponse,
   ): Promise<void> {
-    try {
-      const body = await readRequestBody(request);
-      const upstream = await fetch(new URL(request.url ?? "/", this.targetOrigin), {
-        method: request.method ?? "GET",
-        headers: forwardedHeaders(request),
-        ...(body.length === 0 ? {} : { body: new Uint8Array(body) }),
-      });
-      this.events.push(`http ${request.method ?? "GET"} ${request.url ?? "/"} ${upstream.status}`);
-      response.statusCode = upstream.status;
-      upstream.headers.forEach((value, name) => {
-        if (name !== "content-length" && name !== "content-encoding")
-          response.setHeader(name, value);
-      });
-      response.end(Buffer.from(await upstream.arrayBuffer()));
-    } catch (error) {
-      response.statusCode = 502;
-      response.end(error instanceof Error ? error.message : String(error));
+    const body = await readRequestBody(request).catch(() => undefined);
+    if (body === undefined) {
+      response.statusCode = 400;
+      response.end("unreadable request body");
+      return;
     }
+    const target = new URL(request.url ?? "/", this.targetOrigin);
+    const headers = forwardedHeaders(request);
+    // The proxy passes bodies through untouched, so never invite compression.
+    delete headers["accept-encoding"];
+    await new Promise<void>((settled) => {
+      // fetch() overwrites Host with the target, but the Hub builds the public
+      // socket URL from it. Send the request the way a reverse proxy does.
+      const upstream = httpRequest(
+        {
+          hostname: target.hostname,
+          port: target.port,
+          path: `${target.pathname}${target.search}`,
+          method: request.method ?? "GET",
+          headers: {
+            ...headers,
+            host: new URL(this.origin).host,
+            "content-length": String(body.length),
+          },
+        },
+        (upstreamResponse) => {
+          this.events.push(
+            `http ${request.method ?? "GET"} ${request.url ?? "/"} ${upstreamResponse.statusCode ?? 0}`,
+          );
+          const responseHeaders = { ...upstreamResponse.headers };
+          delete responseHeaders["transfer-encoding"];
+          delete responseHeaders["connection"];
+          response.writeHead(upstreamResponse.statusCode ?? 502, responseHeaders);
+          upstreamResponse.pipe(response);
+          upstreamResponse.once("end", settled);
+          upstreamResponse.once("error", settled);
+        },
+      );
+      upstream.once("error", (error) => {
+        if (!response.headersSent) response.statusCode = 502;
+        response.end(error.message);
+        settled();
+      });
+      upstream.end(body);
+    });
   }
 
   private upgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
@@ -347,7 +374,9 @@ export class HubFaultProxy {
 function forwardedHeaders(request: IncomingMessage): Record<string, string> {
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(request.headers)) {
-    if (name === "host" || value === undefined) continue;
+    if (value === undefined) continue;
+    // A real reverse proxy keeps the public Host. The Hub compares it with its
+    // public URL when it answers where a daemon should open its socket.
     headers[name] = Array.isArray(value) ? value.join(", ") : value;
   }
   return headers;

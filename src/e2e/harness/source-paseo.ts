@@ -1,5 +1,5 @@
 import { spawn, execFile, type ChildProcess } from "node:child_process";
-import { createConnection, createServer as createNetServer } from "node:net";
+import { createServer as createNetServer } from "node:net";
 import { rmSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -266,7 +266,7 @@ export class SourcePaseo {
     daemon.stderr?.on("data", record);
     this.daemon = daemon;
     await observe(
-      async () => canConnect(this.paths.daemonHost),
+      async () => canUpgrade(this.paths.daemonHost),
       "source daemon readiness",
       daemon,
     ).catch((error: unknown) => {
@@ -409,16 +409,27 @@ async function observe(
   throw new Error(`Timed out waiting for ${description}`);
 }
 
-async function canConnect(host: string): Promise<boolean> {
-  const [hostname, portText] = host.split(":");
-  const port = Number(portText);
-  return new Promise<boolean>((resolveConnection) => {
-    const socket = createConnection({ host: hostname, port });
-    socket.once("connect", () => {
-      socket.destroy();
-      resolveConnection(true);
+/**
+ * A TCP listener is not readiness. Until bootstrap finishes, the daemon answers
+ * the websocket upgrade with 503 "Server not ready", and the one-shot `hub
+ * connect` has no retry. Any other upgrade outcome means the socket is live.
+ */
+async function canUpgrade(host: string): Promise<boolean> {
+  return new Promise<boolean>((resolveReady) => {
+    const socket = new WebSocket(`ws://${host}/ws`);
+    let settled = false;
+    const settle = (ready: boolean) => {
+      if (settled) return;
+      settled = true;
+      socket.terminate();
+      resolveReady(ready);
+    };
+    socket.once("open", () => settle(true));
+    socket.once("unexpected-response", (_request, response) => {
+      response.destroy();
+      settle(response.statusCode !== 503);
     });
-    socket.once("error", () => resolveConnection(false));
+    socket.once("error", () => settle(false));
   });
 }
 
