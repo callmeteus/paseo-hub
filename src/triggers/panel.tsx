@@ -428,8 +428,8 @@ function TriggerEditor({
   );
   return (
     <>
-      {/* From `sm` up these live in the site header; the phone renders them in the page, where
-          the mode switch sits above the form and the buttons are pinned within thumb reach. */}
+      {/* From `sm` up these live in the site header. On a phone the mode switch sits in the
+          page, and the actions are a footer under the scroller so a field can move above them. */}
       <SiteHeaderActions>
         {modeSwitch}
         <Button variant="ghost" size="sm" onClick={onCancel}>
@@ -446,43 +446,58 @@ function TriggerEditor({
           {submitLabel}
         </Button>
       </SiteHeaderActions>
-      <Button variant="ghost" size="sm" className="mb-4 -ml-2.5" onClick={onCancel}>
-        <ArrowLeft aria-hidden="true" /> Automations
-      </Button>
-      <PageHeader
-        title={title}
-        status={{
-          label: editor.form.enabled ? "Active" : "Inactive",
-          tone: editor.form.enabled ? "success" : "neutral",
-        }}
-        description={TRIGGER_EDITOR_DESCRIPTION}
+      {/*
+        The document decides what is missing, not the browser. Left to constraint validation an
+        empty required input opens a native bubble on the first field and stops there, in the
+        platform's own type, saying nothing about the daemon or the agent — which are comboboxes
+        it cannot see at all. One refusal, one summary, one mark per field.
+
+        On a phone the form is the screen under the site header. The actions are the footer, and
+        the rest scrolls above them: a sticky bar over the window covered whatever field sat at
+        the bottom.
+      */}
+      <form
+        id="trigger-editor-form"
+        noValidate
+        className="grid gap-6 max-sm:fixed max-sm:inset-x-0 max-sm:top-12 max-sm:bottom-0 max-sm:flex max-sm:flex-col max-sm:gap-0 max-sm:overflow-hidden max-sm:bg-background max-sm:px-4 max-sm:pb-4"
+        onSubmit={editor.submit}
       >
-        <Button asChild variant="outline" size="sm">
-          <Link to={`/o/${snapshot.organization.slug}/activity` as never}>Run history</Link>
-        </Button>
-        <DeleteAutomationAction
-          name={trigger?.name}
-          canManage={snapshot.canManage}
-          busy={deleting || saving}
-          onDelete={onDelete}
-        />
-      </PageHeader>
-      <div className="grid gap-6">
-        <TriggerCompatibilityAlert
-          legacy={legacy}
-          advanced={editor.mode === "yaml" && editor.yamlOnly}
-          reason={editor.mode === "yaml" ? editor.blocked : undefined}
-        />
-        <TriggerEditorAlerts saveError={saveError} deleteError={deleteError} />
-        {editor.mode === "form" ? <TriggerRefusalSummary errors={editor.errors} /> : null}
-        <div className="sm:hidden">{modeSwitch}</div>
-        {/*
-          The document decides what is missing, not the browser. Left to constraint validation an
-          empty required input opens a native bubble on the first field and stops there, in the
-          platform's own type, saying nothing about the daemon or the agent — which are comboboxes
-          it cannot see at all. One refusal, one summary, one mark per field.
-        */}
-        <form id="trigger-editor-form" noValidate className="grid gap-6" onSubmit={editor.submit}>
+        <div className="grid gap-6 max-sm:min-h-0 max-sm:flex-1 max-sm:overflow-y-auto max-sm:py-4">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="mb-4 -ml-2.5"
+            onClick={onCancel}
+          >
+            <ArrowLeft aria-hidden="true" /> Automations
+          </Button>
+          <PageHeader
+            title={title}
+            status={{
+              label: editor.form.enabled ? "Active" : "Inactive",
+              tone: editor.form.enabled ? "success" : "neutral",
+            }}
+            description={TRIGGER_EDITOR_DESCRIPTION}
+          >
+            <Button asChild variant="outline" size="sm">
+              <Link to={`/o/${snapshot.organization.slug}/activity` as never}>Run history</Link>
+            </Button>
+            <DeleteAutomationAction
+              name={trigger?.name}
+              canManage={snapshot.canManage}
+              busy={deleting || saving}
+              onDelete={onDelete}
+            />
+          </PageHeader>
+          <TriggerCompatibilityAlert
+            legacy={legacy}
+            advanced={editor.mode === "yaml" && editor.yamlOnly}
+            reason={editor.mode === "yaml" ? editor.blocked : undefined}
+          />
+          <TriggerEditorAlerts saveError={saveError} deleteError={deleteError} />
+          {editor.mode === "form" ? <TriggerRefusalSummary errors={editor.errors} /> : null}
+          <div className="sm:hidden">{modeSwitch}</div>
           {editor.mode === "yaml" ? (
             <div className="grid h-160 grid-rows-[auto_minmax(0,1fr)] overflow-hidden rounded-xl border bg-card">
               <div className="flex items-center justify-between gap-2 border-b px-3 py-2">
@@ -506,17 +521,17 @@ function TriggerEditor({
               onChange={editor.setForm}
             />
           )}
-          <FormActions pinned>
-            <Button type="button" variant="ghost" onClick={onCancel}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={saveDisabled} aria-busy={saving}>
-              {saving ? <Spinner /> : null}
-              {submitLabel}
-            </Button>
-          </FormActions>
-        </form>
-      </div>
+        </div>
+        <FormActions docked>
+          <Button type="button" variant="ghost" onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={saveDisabled} aria-busy={saving}>
+            {saving ? <Spinner /> : null}
+            {submitLabel}
+          </Button>
+        </FormActions>
+      </form>
     </>
   );
 }
