@@ -89,6 +89,9 @@ describe("message catalog", () => {
       choice: "x",
       count: 1,
       remaining: "1 minute",
+      server: "x",
+      tools: "x",
+      name: "x",
     };
     for (const locale of SUPPORTED_LOCALES) {
       const catalog = catalogs[locale];

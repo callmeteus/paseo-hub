@@ -127,6 +127,8 @@ function agentStep(
     ...(reaction.title === undefined ? {} : { title: reaction.title }),
     prompt: authoredPromptBlocks(reaction.prompt),
     ...(reaction.env === undefined ? {} : { env: reaction.env }),
+    ...(reaction.denied_tools === undefined ? {} : { denied_tools: [...reaction.denied_tools] }),
+    ...(reaction.mcp_servers === undefined ? {} : { mcp_servers: reaction.mcp_servers }),
     ...(reaction.github === undefined ? {} : { github: reaction.github }),
     ...(condition === undefined ? {} : { if: condition }),
     ...(reaction.output === undefined ? {} : { output: reaction.output }),

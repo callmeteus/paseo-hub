@@ -99,4 +99,26 @@ describe("execution tool policy", () => {
       },
     );
   });
+
+  it("preapproves declared server tools and still honors denied names", () => {
+    const policy = executionToolPolicy({
+      allowOutputs: [],
+      outputContext: {},
+      capabilities: new OutputExecutorRegistry(),
+      deniedTools: ["beta"],
+      externalTools: [
+        { server: "tools", tool: "alpha" },
+        { server: "tools", tool: "beta" },
+        { server: "hub", tool: "smuggled" },
+      ],
+    });
+    assert.equal(
+      policy.preapproved.some((grant) => grant.server === "tools" && grant.tool === "alpha"),
+      true,
+    );
+    assert.equal(
+      policy.preapproved.some((grant) => grant.tool === "beta" || grant.tool === "smuggled"),
+      false,
+    );
+  });
 });

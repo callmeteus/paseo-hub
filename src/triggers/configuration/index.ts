@@ -303,6 +303,7 @@ function legacyAgentStep(
     ...(authored.run.title === undefined ? {} : { title: authored.run.title }),
     prompt: authoredPromptBlocks(authored.run.prompt),
     ...(authored.run.env === undefined ? {} : { env: authored.run.env }),
+    ...(authored.run.mcp_servers === undefined ? {} : { mcp_servers: authored.run.mcp_servers }),
     ...(authored.run.github === undefined ? {} : { github: authored.run.github }),
     ...(authored.run.output === undefined ? {} : { output: authored.run.output }),
     ...(authored.run.slack_agent === undefined ? {} : { slack_agent: authored.run.slack_agent }),

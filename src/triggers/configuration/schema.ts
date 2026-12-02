@@ -8,6 +8,7 @@ import { GuardrailsSchema } from "../../workflows/guardrails.js";
 import { eventsAllowSlackAgent, SlackAgentBlockSchema } from "../slack/agent-block.js";
 import { LocaleSchema } from "../../i18n/messages.js";
 import { RuntimeWarningStringSchema } from "../../config/runtime-warning.js";
+import { DeclaredMcpServersSchema } from "../../mcp/schema.js";
 
 type JsonPrimitive = string | number | boolean | null;
 type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
@@ -236,6 +237,12 @@ const AgentReactionFields = {
   outputs: z.record(z.string().regex(EVENT_NAME), TriggerOutputSchema).optional(),
   /** Tool names the Hub must not grant to this run. */
   denied_tools: z.array(z.string().min(1)).optional(),
+  /**
+   * Streamable HTTP MCP servers attached beside the Hub server.
+   * `hub` is reserved. Header values may use `${{ env.NAME }}` or `${var:NAME}`.
+   * See docs/trigger-mcp-servers.md.
+   */
+  mcp_servers: DeclaredMcpServersSchema.optional(),
   /**
    * When true, the provider's interactive question tool stays available.
    * Absent denies it: nobody is watching the agent chat.

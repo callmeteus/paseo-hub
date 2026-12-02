@@ -1394,3 +1394,87 @@ test("round-trips feedback buttons and leaves an unknown display in YAML", () =>
   );
   expect(projectTriggerForm(unknown).status).toBe("yaml_only");
 });
+
+const MCP_SERVERS = `
+name: tools
+enabled: true
+on:
+  manual.run: {}
+run:
+  target:
+    daemon: office
+    cwd: /workspace
+  agent:
+    provider: codex
+    mode: agent
+  prompt: Handle it.
+  mcp_servers:
+    tools:
+      url: https://tools.example/mcp
+      headers:
+        Authorization: "Bearer \${{ env.TOOL_TOKEN }}"
+      required_tools: [alpha]
+`;
+
+test("preserves mcp_servers on a single agent when the form edits another field", () => {
+  const projection = projectTriggerForm(MCP_SERVERS);
+  expect(projection.status).toBe("editable");
+  if (projection.status !== "editable") throw new Error(projection.reason);
+  expect(patchTriggerYaml(MCP_SERVERS, projection.value)).toBe(MCP_SERVERS);
+  const saved = patchTriggerYaml(MCP_SERVERS, { ...projection.value, cwd: "/srv" });
+  const value = TriggerDocumentSchema.parse(parseDocument(saved).toJS());
+  const run = singleAgentRun(value.run);
+  expect(value.run.target.cwd).toBe("/srv");
+  expect(run.mcp_servers).toEqual({
+    tools: {
+      url: "https://tools.example/mcp",
+      headers: { Authorization: "Bearer ${{ env.TOOL_TOKEN }}" },
+      required_tools: ["alpha"],
+    },
+  });
+});
+
+test("preserves mcp_servers and denied_tools when a reaction flow is saved", () => {
+  const yaml = `
+name: tools
+enabled: true
+on:
+  manual.run: {}
+run:
+  target:
+    daemon: office
+    cwd: /workspace
+  reactions:
+    - id: pause
+      wait:
+        for: 5m
+    - id: work
+      agent:
+        provider: codex
+        mode: agent
+      prompt: Do the work.
+      denied_tools: [beta]
+      mcp_servers:
+        tools:
+          url: https://tools.example/mcp
+          required_tools: [alpha]
+`;
+  const projection = projectTriggerForm(yaml);
+  expect(projection.status).toBe("editable");
+  if (projection.status !== "editable") throw new Error(projection.reason);
+  const flow = projection.value.flow;
+  const pause = flow?.[0];
+  if (flow === undefined || pause?.type !== "wait") throw new Error("expected a wait");
+  const saved = patchTriggerYaml(yaml, {
+    ...projection.value,
+    flow: ReactionFlow.update(flow, pause.id, { duration: "10m" }),
+  });
+  const value = TriggerDocumentSchema.parse(parseDocument(saved).toJS());
+  if (!("reactions" in value.run)) throw new Error("expected reactions");
+  const agent = value.run.reactions.find((reaction) => "agent" in reaction);
+  if (agent === undefined || !("agent" in agent)) throw new Error("expected an agent");
+  expect(agent.denied_tools).toEqual(["beta"]);
+  expect(agent.mcp_servers).toEqual({
+    tools: { url: "https://tools.example/mcp", required_tools: ["alpha"] },
+  });
+});

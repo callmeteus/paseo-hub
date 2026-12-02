@@ -40,7 +40,7 @@ export interface DaemonCreateAgentOptions {
 
 export interface McpToolRef {
   kind: "mcp";
-  server: "hub";
+  server: string;
   tool: string;
 }
 

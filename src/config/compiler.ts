@@ -32,6 +32,12 @@ import {
 } from "./github-authority.js";
 import { validateConnectionTemplate } from "./connection-template.js";
 import {
+  CompiledMcpServersSchema,
+  DeclaredMcpServersSchema,
+  compileMcpServers,
+  type CompiledMcpServers,
+} from "../mcp/schema.js";
+import {
   assertEventReadsTextFilters,
   migrateSlackTextFilter,
   SlackMessageRegexSchema,
@@ -278,6 +284,10 @@ const AgentStepSchema = z
     background: z.boolean().optional(),
     /** When true, the provider's interactive question tool stays available. */
     allow_questions: z.boolean().optional(),
+    /** Tool names this step must not grant. Merged with the trigger's `denied_tools`. */
+    denied_tools: z.array(z.string().min(1)).optional(),
+    /** Streamable HTTP MCP servers attached beside the Hub server. */
+    mcp_servers: DeclaredMcpServersSchema.optional(),
     /** Duration (`10m`) or percentage (`10%`) before the hard deadline. Absent means 10%. */
     runtime_warning: RuntimeWarningStringSchema.optional(),
   })
@@ -459,6 +469,10 @@ export interface CompiledStep {
   allowQuestions?: boolean | undefined;
   /** Lead before the hard deadline. Absent means 10% of this step's max runtime. */
   runtimeWarning?: RuntimeWarning | undefined;
+  /** Tool names this step must not grant, merged with the trigger list at launch. */
+  deniedTools?: readonly string[] | undefined;
+  /** Declared MCP servers. Header values are still templates. */
+  mcpServers?: CompiledMcpServers | undefined;
   /** Set when this step pauses the run instead of launching its agent. */
   waitMs?: number | undefined;
   /** Dotenv files named by the workflow. The values stay out of the step output. */
@@ -688,6 +702,8 @@ const CompiledStepSchema: z.ZodType<CompiledStep> = z
     background: z.boolean().default(false),
     allowQuestions: z.literal(true).optional(),
     runtimeWarning: CompiledRuntimeWarningSchema.optional(),
+    deniedTools: z.array(z.string().min(1)).optional(),
+    mcpServers: CompiledMcpServersSchema.optional(),
     waitMs: z.number().int().positive().max(MAX_DURATION_MS).optional(),
     envFiles: z.array(z.string().min(1)).min(1).optional(),
     http: z
@@ -721,6 +737,11 @@ const CompiledTriggerSchema: z.ZodType<CompiledTrigger> = z
     values: z.record(z.string(), z.custom<Expression>(isExpression)),
     filters: CompiledTriggerFilterSchema.optional(),
     guardrails: GuardrailsSchema.optional(),
+    deniedTools: z.array(z.string().min(1)).optional(),
+    replyGuard: z
+      .object({ matchesRegex: z.string().min(1) })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -1080,6 +1101,17 @@ function compileStep(
     autoArchive: step.auto_archive ?? false,
     background: step.background ?? false,
     ...compiledQuestionPolicy(step),
+    ...compiledServerFields(step),
+  };
+}
+
+function compiledServerFields(step: {
+  denied_tools?: readonly string[] | undefined;
+  mcp_servers?: Parameters<typeof compileMcpServers>[0] | undefined;
+}): { deniedTools?: string[]; mcpServers?: CompiledMcpServers } {
+  return {
+    ...(step.denied_tools === undefined ? {} : { deniedTools: [...step.denied_tools] }),
+    ...(step.mcp_servers === undefined ? {} : { mcpServers: compileMcpServers(step.mcp_servers) }),
   };
 }
 

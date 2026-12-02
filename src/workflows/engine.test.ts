@@ -1070,6 +1070,50 @@ describe("durable multi-step workflow engine", () => {
     });
   });
 
+  it("keeps declared MCP servers as templates and carries earlier env files", async () => {
+    const compiled = compileHubConfig(mcpServerConfiguration());
+    const trigger = compiled.triggers[0];
+    assert.ok(trigger);
+    const withContinuation: CompiledHubConfig = {
+      environments: compiled.environments,
+      triggers: [
+        {
+          ...trigger,
+          steps: trigger.steps.map((step) =>
+            step.mcpServers === undefined
+              ? step
+              : Object.assign({}, step, { continuation: { mode: "conversation" as const } }),
+          ),
+        },
+      ],
+    };
+    const fixture = await workflowFixture({ compiledConfiguration: withContinuation });
+    const intents: LaunchMachineIntent[] = [];
+    const { handler, engine } = engineFor(fixture, [], async (intent) => {
+      intents.push(intent);
+    });
+
+    await handler(fixture.trigger("run"));
+    await engine.processAvailable();
+
+    assert.equal(intents.length, 1);
+    const intent = intents[0];
+    assert.ok(intent);
+    assert.deepEqual(intent.mcpServers, {
+      tools: {
+        url: "https://tools.example/mcp",
+        headers: { Authorization: "Bearer ${{ env.TOOL_TOKEN }}" },
+        requiredTools: ["alpha"],
+      },
+    });
+    assert.deepEqual(intent.mcpEnvFiles, ["~/.tools.env"]);
+    assert.deepEqual(intent.deniedTools, ["gamma", "beta"]);
+    const compatibility = intent.continuation?.compatibility;
+    assert.ok(compatibility !== null && typeof compatibility === "object");
+    assert.deepEqual(Reflect.get(compatibility, "mcpServers"), intent.mcpServers);
+    assert.equal(JSON.stringify(intent).includes("resolved-secret"), false);
+  });
+
   it("persists final values composed from a one-step structured output", async () => {
     const fixture = await workflowFixture({ rawConfiguration: finalValueConfiguration() });
     const dispatches: string[] = [];
@@ -2526,6 +2570,42 @@ function skippedAuthorityConfiguration(): Record<string, unknown> {
             agent: { provider: "codex" },
             prompt: [{ text: "Work" }],
             env: { SOME_TOKEN: "${{ paseo.connections.some-connection.token }}" },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+function mcpServerConfiguration(): Record<string, unknown> {
+  return {
+    environments: [{ name: "runner", kind: "daemon", daemon: "runner", cwd: "/workspace" }],
+    triggers: [
+      {
+        name: "tools",
+        on: "manual.run",
+        max_runtime: "1h",
+        denied_tools: ["gamma"],
+        steps: [
+          {
+            id: "secrets",
+            env: { files: ["~/.tools.env"] },
+          },
+          {
+            id: "work",
+            environment: "runner",
+            max_runtime: "10m",
+            idle_timeout: "1m",
+            agent: { provider: "codex" },
+            prompt: [{ text: "Work" }],
+            denied_tools: ["beta"],
+            mcp_servers: {
+              tools: {
+                url: "https://tools.example/mcp",
+                headers: { Authorization: "Bearer ${{ env.TOOL_TOKEN }}" },
+                required_tools: ["alpha"],
+              },
+            },
           },
         ],
       },
