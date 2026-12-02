@@ -23,6 +23,7 @@ import { OrganizationResources } from "../../organizations/resources.js";
 import { parseProjectConfiguration, ProjectConfigurationStore } from "../../configuration/store.js";
 import { hashTemplate, UNLIMITED_TEMPLATE } from "../../entitlements/catalog.js";
 import { configurationBundleFixture } from "../../test-utils/configuration-bundle.js";
+import { agentFailureNotice, missingBillingUrl } from "../../triggers/failure-notice.js";
 
 const E2E_PROJECT_ID = "00000000-0000-4000-8000-000000000001";
 
@@ -235,6 +236,21 @@ async function main(): Promise<void> {
               },
             },
           ];
+        },
+        // There is no Discord bot in this process, so the notice the real
+        // provider would post in the thread is recorded for the suite instead.
+        async onAgentExecutionFailed(triggerContext, _outputContext, reason) {
+          const deliveryId = z
+            .object({ deliveryId: z.string().optional() })
+            .parse(triggerContext).deliveryId;
+          const text = await agentFailureNotice(reason, organizationId, missingBillingUrl, {
+            locale: undefined,
+          }).catch(() => reason);
+          await appendFile(
+            outputFile,
+            `${JSON.stringify({ type: "conversation_notice", deliveryId, text })}\n`,
+          );
+          return null;
         },
       },
     ],

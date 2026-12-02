@@ -18,6 +18,7 @@ import { currentProjectConfigurationFiles } from "../../test-utils/current-proje
 
 const exec = promisify(execFile);
 const HUB_ROOT = process.cwd();
+const MCP_STDIO_FIXTURE = join(HUB_ROOT, "src/e2e/harness/mcp-stdio-server.mjs");
 let MACHINE_KEY = "";
 const PROJECT_ID = "00000000-0000-4000-8000-000000000001";
 const PROJECT_SLUG = "default";
@@ -75,6 +76,8 @@ const EffectiveConfigurationSchema = z.object({
 interface Enrollment {
   daemonId: string;
 }
+
+export type McpPreflightMode = "ready" | "missing-tool" | "unreachable";
 
 interface ManualRun {
   executionId: string;
@@ -439,6 +442,153 @@ export class HubE2E {
         `install production configuration returned HTTP ${response.status}: ${await response.text()}`,
       );
     }
+  }
+
+  /**
+   * Installs the capability trigger with a declared stdio MCP server.
+   *
+   * `ready` lists `alpha` and requires it. `missing-tool` lists `alpha` and
+   * requires `beta`. `unreachable` declares a process that exits before the
+   * preflight can start a session.
+   */
+  async installMcpPreflightConfiguration(mode: McpPreflightMode): Promise<void> {
+    const daemon = await this.requirePool().query<{ slug: string }>(
+      "select slug from daemons where presence = 'connected' order by connected_at desc limit 1",
+    );
+    const slug = daemon.rows[0]?.slug;
+    if (!slug) throw new Error("Connected daemon has no daemon slug");
+    const mcpServers =
+      mode === "unreachable"
+        ? [
+            "        mcp_servers:",
+            "          broken:",
+            `            command: ${JSON.stringify(process.execPath)}`,
+            `            args: ["-e", "process.exit(1)"]`,
+            "            required_tools: [alpha]",
+          ]
+        : [
+            "        mcp_servers:",
+            "          local:",
+            `            command: ${JSON.stringify(process.execPath)}`,
+            `            args: [${JSON.stringify(MCP_STDIO_FIXTURE)}]`,
+            "            env:",
+            "              PASEO_E2E_MCP_TOOLS: alpha",
+            `            required_tools: [${mode === "missing-tool" ? "beta" : "alpha"}]`,
+          ];
+    const yaml = [
+      "environments:",
+      "  - name: mcp-preflight",
+      "    kind: daemon",
+      `    daemon: ${slug}`,
+      `    cwd: ${JSON.stringify(this.workspace)}`,
+      "triggers:",
+      "  - name: e2e-discord",
+      "    on: e2e.discord",
+      "    max_runtime: 2h",
+      "    filters:",
+      "      from_users: [phase-five-operator]",
+      "    steps:",
+      "      - id: mcp-step",
+      "        environment: mcp-preflight",
+      "        max_runtime: 1h",
+      "        idle_timeout: 5m",
+      "        auto_archive: true",
+      "        agent:",
+      "          provider: hub-e2e",
+      ...mcpServers,
+      '        prompt: [{ text: "Deploy mcp-capability for phase-five-operator" }] ',
+      "        allow_outputs:",
+      "          - type: discord.reply",
+    ].join("\n");
+    const response = await fetch(`${this.requireProxy().origin}/api/v1/configurations/install`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${MACHINE_KEY}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ projectSlug: PROJECT_SLUG, files: configurationBundleFixture(yaml) }),
+    });
+    if (response.status !== 201)
+      throw new Error(
+        `install ${mode} MCP preflight configuration returned HTTP ${response.status}: ${await response.text()}`,
+      );
+    await this.enableConversationContinuation("e2e-discord");
+  }
+
+  /** A workflow step cannot author continuation, so it is set on the compiled revision. */
+  private async enableConversationContinuation(triggerName: string): Promise<void> {
+    const result = await this.requirePool().query<{
+      id: string;
+      normalized_configuration: unknown;
+    }>(
+      `select r.id, r.normalized_configuration from project_configuration_revisions r
+       join projects p on p.active_configuration_revision_id = r.id where p.id = $1`,
+      [PROJECT_ID],
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Missing test configuration");
+    const configuration = structuredClone(parseCompiledHubConfig(row.normalized_configuration));
+    const trigger = configuration.triggers.find((item) => item.name === triggerName);
+    if (!trigger) throw new Error(`Missing trigger ${triggerName}`);
+    for (const step of trigger.steps) step.continuation = { mode: "conversation" };
+    await this.requirePool().query(
+      "update project_configuration_revisions set normalized_configuration = $2 where id = $1",
+      [row.id, configuration],
+    );
+  }
+
+  /**
+   * Waits for the run a test trigger created to fail before any agent exists and
+   * returns the recorded reason plus the sentence the fake Discord provider
+   * posted as the conversation notice.
+   */
+  async mcpPreflightFailure(deliveryId: string): Promise<{
+    executionId: string;
+    agentId: string | null;
+    failureReason: string | null;
+    notice: string | null;
+  }> {
+    const executionId = await this.executionForTestTriggerDelivery(deliveryId);
+    await this.observe(async () => {
+      const result = await this.requirePool().query<{ status: string }>(
+        "select status from agent_executions where id = $1",
+        [executionId],
+      );
+      return result.rows[0]?.status === "failed";
+    }, "MCP preflight execution to fail");
+    await this.observe(
+      async () =>
+        (await readJsonLines(this.outputFile)).some(
+          (value) => value["type"] === "conversation_notice" && value["deliveryId"] === deliveryId,
+        ),
+      "MCP preflight conversation notice",
+    );
+    const [execution, run, outputs] = await Promise.all([
+      this.requirePool().query<{ daemon_agent_id: string | null }>(
+        "select daemon_agent_id from agent_executions where id = $1",
+        [executionId],
+      ),
+      this.requirePool().query<{ failure_reason: string | null }>(
+        `select coalesce(runs.failure_reason, steps.failure_reason) as failure_reason
+           from trigger_runs runs
+           join provider_event_receipts receipts on receipts.id = runs.provider_event_receipt_id
+           left join workflow_step_runs steps on steps.trigger_run_id = runs.id
+          where receipts.delivery_id = $1
+          order by steps.ordinal nulls last
+          limit 1`,
+        [deliveryId],
+      ),
+      readJsonLines(this.outputFile),
+    ]);
+    const notice = outputs.find(
+      (value) => value["type"] === "conversation_notice" && value["deliveryId"] === deliveryId,
+    );
+    return {
+      executionId,
+      agentId: execution.rows[0]?.daemon_agent_id ?? null,
+      failureReason: run.rows[0]?.failure_reason ?? null,
+      notice: typeof notice?.["text"] === "string" ? notice["text"] : null,
+    };
   }
 
   async installRealAgentConfiguration(provider: RealAgentProvider): Promise<void> {
@@ -814,7 +964,7 @@ export class HubE2E {
     };
   }
 
-  async runCapabilityTrigger(deliveryKey: string, conversation?: string): Promise<ManualRun> {
+  async dispatchTestTrigger(deliveryKey: string, conversation?: string): Promise<void> {
     const response = await fetch(`${this.requireProxy().origin}/test/trigger`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -831,6 +981,10 @@ export class HubE2E {
         `run capability trigger returned HTTP ${response.status}: ${await response.text()}\n${this.failureArtifacts()}`,
       );
     }
+  }
+
+  async runCapabilityTrigger(deliveryKey: string, conversation?: string): Promise<ManualRun> {
+    await this.dispatchTestTrigger(deliveryKey, conversation);
     const executionId = await this.executionForTestTriggerDelivery(deliveryKey);
     await this.observe(async () => {
       const execution = await this.requirePool().query<{
@@ -1384,6 +1538,9 @@ export class HubE2E {
       "Hub child to become healthy",
     );
     MACHINE_KEY = (await readFile(this.machineKeyFile, "utf8")).trim();
+    // The production bundle names these connections, so they exist before the
+    // first test installs it rather than only after the CLI deployment test.
+    await this.seedCurrentProjectResources();
     this.source = await SourcePaseo.start({
       root: this.root,
       paseoHome: join(this.root, "paseo-home"),
@@ -1591,7 +1748,7 @@ export class HubE2E {
     await this.requirePool().query(
       `insert into github_connections
          (id, organization_id, installation_id, slug, account_id, account_login, account_type, status)
-       values ('00000000-0000-4000-8000-0000000000c3', 'hub-e2e', 9001, 'getpaseo',
+       values ('00000000-0000-4000-8000-0000000000c3', 'hub-e2e', 9001, 'getpaseo-github',
                'getpaseo', 'getpaseo', 'Organization', 'active')
        on conflict (installation_id) do nothing`,
     );

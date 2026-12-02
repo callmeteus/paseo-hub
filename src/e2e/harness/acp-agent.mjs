@@ -17,7 +17,7 @@ class PhaseFiveAgent {
 
   async newSession(params) {
     this.cwd = params.cwd;
-    this.hubMcp = params.mcpServers?.find((server) => server.name === "hub");
+    this.hubMcp = withTransportConfig(params.mcpServers?.find((server) => server.name === "hub"));
     return {
       sessionId: crypto.randomUUID(),
       modes: {
@@ -128,6 +128,28 @@ async function scheduleHubCompletion(server) {
   const temporaryPath = `${jobPath}.${process.pid}.tmp`;
   await writeFile(temporaryPath, JSON.stringify(server), { mode: 0o600 });
   await rename(temporaryPath, jobPath);
+}
+
+// The daemon hands ACP one stdio shim per MCP server. The original HTTP
+// transport lives in PASEO_MCP_PROXY_CONFIG, so read it back for the Hub server.
+function withTransportConfig(entry) {
+  if (!entry || entry.url) return entry;
+  const encoded = entry.env?.find((item) => item.name === "PASEO_MCP_PROXY_CONFIG")?.value;
+  if (typeof encoded !== "string") return entry;
+  try {
+    const config = JSON.parse(Buffer.from(encoded, "base64").toString("utf8"));
+    return {
+      ...entry,
+      type: config.type ?? "http",
+      url: config.url,
+      headers:
+        config.headers === undefined
+          ? undefined
+          : Object.entries(config.headers).map(([name, value]) => ({ name, value })),
+    };
+  } catch {
+    return entry;
+  }
 }
 
 async function initializeMcp(server) {
