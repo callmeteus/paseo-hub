@@ -5,7 +5,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { ArrowLeft, Braces, FileText, LockKeyhole, Plus } from "lucide-react";
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 
 import { Card } from "../components/app/card.js";
 import { ConfirmAction, ConfirmMenuItem } from "../components/app/confirm-action.js";
@@ -901,7 +901,8 @@ function TriggerForm({
     })),
   ];
   const githubEnabled = form.githubConnection !== "";
-  const showSlackAgent = eventsAllowSlackAgent(selectedTriggerEvents(form));
+  const events = selectedTriggerEvents(form);
+  const showSlackAgent = eventsAllowSlackAgent(events);
   const [githubExpanded, setGithubExpanded] = useState(githubEnabled);
   const [optionsExpanded, setOptionsExpanded] = useState(false);
   const update = <Key extends keyof TriggerFormValue>(key: Key, value: TriggerFormValue[Key]) =>
@@ -967,7 +968,8 @@ function TriggerForm({
       {/*
         The four decisions a trigger is made of, in the order the run makes them: what arrives,
         who may send it, where it lands, what runs there. A step whose decision does not exist —
-        a manual run has no audience — is not rendered, and `Steps` renumbers the rest.
+        a manual run has no audience, and several events keep who may send each one inside that
+        event — is not rendered, and `Steps` renumbers the rest.
       */}
       <Steps>
         <Card title={EDITOR_STEPS.event.title} description={EDITOR_STEPS.event.description}>
@@ -1033,11 +1035,7 @@ function TriggerForm({
           />
         </Card>
 
-        {eventDefinition(form.event).origin === "hub" ? null : (
-          <Card title={EDITOR_STEPS.access.title} description={EDITOR_STEPS.access.description}>
-            <AudienceFields form={form} onChange={onChange} />
-          </Card>
-        )}
+        {audienceStep(form, onChange)}
 
         <Card
           title={EDITOR_STEPS.target.title}
@@ -1311,6 +1309,25 @@ function TriggerForm({
   );
 }
 
+/**
+ * The audience step, or nothing when the event has no sender or each event asks on its own.
+ *
+ * Returning null here, rather than a component that renders null, is what lets `Steps` drop the
+ * step and renumber the ones after it.
+ */
+function audienceStep(
+  form: TriggerFormValue,
+  onChange: (value: TriggerFormValue) => void,
+): ReactNode {
+  if (eventDefinition(form.event).origin === "hub") return null;
+  if (selectedTriggerEvents(form).length > 1) return null;
+  return (
+    <Card title={EDITOR_STEPS.access.title} description={EDITOR_STEPS.access.description}>
+      <AudienceFields form={form} onChange={onChange} />
+    </Card>
+  );
+}
+
 const FAST_OPTIONS: readonly SegmentedOption[] = [
   { value: "false", label: "Off" },
   { value: "true", label: "On" },
@@ -1401,7 +1418,7 @@ const EDITOR_STEPS = {
   },
   access: {
     title: "Who can invoke it",
-    description: "Everyone the connection can see, or a named list.",
+    description: message(undefined, "trigger.audience.description"),
   },
   target: {
     title: "Where it runs",

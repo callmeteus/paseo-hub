@@ -1,7 +1,8 @@
 /* oxlint-disable eslint-plugin-react-perf/jsx-no-new-function-as-prop -- each audience row binds that event */
 import { FormField } from "../components/app/form-field.js";
 import { SegmentedControl, type SegmentedOption } from "../components/app/segmented-control.js";
-import { eventDefinition } from "./configuration/events.js";
+import { message } from "../i18n/messages.js";
+import { eventDefinition, type EditorEvent } from "./configuration/events.js";
 import type { TriggerFormValue } from "./configuration/editor.js";
 import {
   eventAudience,
@@ -11,13 +12,16 @@ import {
 } from "./configuration/form-events.js";
 
 const AUDIENCE_OPTIONS: readonly SegmentedOption[] = [
-  { value: "everyone", label: "Everyone" },
-  { value: "specific", label: "Specific people" },
+  { value: "everyone", label: message(undefined, "trigger.audience.everyone") },
+  { value: "specific", label: message(undefined, "trigger.audience.specific") },
 ];
 
 /**
- * Who may start each event. One control when every event listens to the same people, and one
- * control per event when they do not.
+ * Who may start the event this card is asking about.
+ *
+ * One control when every selected event listens to the same people, and one control per event
+ * when they do not. A trigger with several events does not render this card: each event section
+ * asks on its own, through `EventAudienceField`.
  */
 export function AudienceFields({
   form,
@@ -37,7 +41,7 @@ export function AudienceFields({
     return (
       <AudienceRow
         id="trigger"
-        label="Audience"
+        label={message(undefined, "trigger.audience.label")}
         audience={form.allowedUsers}
         onChange={(audience) => onChange(setSharedAudience(form, audience))}
       />
@@ -58,6 +62,30 @@ export function AudienceFields({
   );
 }
 
+/**
+ * Who may start one event, rendered inside that event's section.
+ *
+ * @param props - The event and the form that stores its audience
+ */
+export function EventAudienceField({
+  event,
+  form,
+  onChange,
+}: {
+  event: EditorEvent;
+  form: TriggerFormValue;
+  onChange: (value: TriggerFormValue) => void;
+}) {
+  return (
+    <AudienceRow
+      id={`trigger-${event}`}
+      label={message(undefined, "trigger.audience.label")}
+      audience={eventAudience(form, event)}
+      onChange={(audience) => onChange(setEventAudience(form, event, audience))}
+    />
+  );
+}
+
 function AudienceRow({
   id,
   label,
@@ -71,9 +99,7 @@ function AudienceRow({
 }) {
   const everyone = audience.trim() === "*";
   const error =
-    audience.trim().length === 0
-      ? "Name at least one user ID, or let everyone trigger it."
-      : undefined;
+    audience.trim().length === 0 ? message(undefined, "trigger.audience.empty") : undefined;
   return (
     <div className="grid gap-4 sm:grid-cols-2">
       <FormField id={`${id}-audience`} label={label}>
@@ -89,8 +115,8 @@ function AudienceRow({
       {everyone ? null : (
         <FormField
           id={`${id}-users`}
-          label="User IDs"
-          description="Comma-separated provider user IDs."
+          label={message(undefined, "trigger.audience.users")}
+          description={message(undefined, "trigger.audience.usersDescription")}
           kind="text"
           name="allowedUsers"
           value={audience}
