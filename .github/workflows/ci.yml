@@ -221,5 +221,8 @@ jobs:
       - name: Build Hub production application
         run: npm run build
 
+      - name: Run declared MCP preflight E2E against source-built Paseo
+        run: npm run test:e2e:hub:mcp
+
       - name: Run Hub E2E against source-built Paseo
         run: npm run test:e2e:hub:source
