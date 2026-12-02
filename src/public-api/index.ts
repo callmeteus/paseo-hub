@@ -3,6 +3,7 @@ import type { OperationAuthenticator } from "../auth/operation-auth.js";
 import { isDatabaseUnavailableError } from "../db/errors.js";
 import { reportFailure } from "../failures/index.js";
 import type {
+  DeleteTriggerResult,
   DispatchManualRunResult,
   InstallConfigurationResult,
   InstallTriggerResult,
@@ -20,6 +21,7 @@ import type {
   ValidateTriggerResult,
 } from "../public-operations/index.js";
 import {
+  DeletedTriggerSchema,
   DispatchedManualRunSchema,
   EnrollmentTokenSchema,
   RevokedDaemonSchema,
@@ -58,6 +60,7 @@ export type { PublicOperationId } from "./operation-manifest.js";
 type PublicOperationResult =
   | ValidateTriggerResult
   | InstallTriggerResult
+  | DeleteTriggerResult
   | ListTriggersResult
   | ListSlackChannelsResult
   | ReadSlackMessagesResult
@@ -91,40 +94,31 @@ export function createPublicApi(
     handle(request) {
       const url = new URL(request.url);
       const requestId = request.headers.get("x-request-id")?.trim() || randomUUID();
-      const pathRoutes = publicOperationManifest.filter((route) => route.path === url.pathname);
-      if (pathRoutes.length === 0) {
-        return Promise.resolve(
-          problem(
-            requestId,
-            404,
-            "not_found",
-            "Not found",
-            "No canonical API route matches this path.",
-          ),
-        );
-      }
-      const route = pathRoutes.find(
-        (candidate) => candidate.method.toUpperCase() === request.method.toUpperCase(),
+      const pathMatches = publicOperationManifest.flatMap((route) => {
+        const pathParameters = matchPublicPath(route.path, url.pathname);
+        return pathParameters === undefined ? [] : [{ route, pathParameters }];
+      });
+      if (pathMatches.length === 0) return Promise.resolve(notFoundProblem(requestId));
+      const match = pathMatches.find(
+        ({ route }) => route.method.toUpperCase() === request.method.toUpperCase(),
       );
-      if (route === undefined) {
-        const response = problem(
-          requestId,
-          405,
-          "method_not_allowed",
-          "Method not allowed",
-          "Use one of the methods listed in the Allow response header.",
-        );
-        response.headers.set(
-          "allow",
-          pathRoutes.map(({ method }) => method.toUpperCase()).join(", "),
-        );
-        return Promise.resolve(response);
+      if (match === undefined) {
+        return Promise.resolve(methodNotAllowedProblem(requestId, pathMatches));
       }
-      return executeSafely(route.id, request, requestId, composition, operations);
+      return executeSafely(
+        match.route.id,
+        request,
+        requestId,
+        composition,
+        operations,
+        match.pathParameters,
+      );
     },
     handleOperation(id, request) {
       const requestId = request.headers.get("x-request-id")?.trim() || randomUUID();
-      return executeSafely(id, request, requestId, composition, operations);
+      const pathParameters =
+        matchPublicPath(publicOperation(id).path, new URL(request.url).pathname) ?? {};
+      return executeSafely(id, request, requestId, composition, operations, pathParameters);
     },
     openapi() {
       return Response.json(publicOpenApiDocument, {
@@ -134,12 +128,48 @@ export function createPublicApi(
   };
 }
 
+/**
+ * Matches a manifest path against a request pathname.
+ *
+ * A `{name}` segment captures exactly one non-empty segment; every other segment must be equal.
+ *
+ * @param pattern - Manifest path, such as `/api/v1/triggers/{name}`
+ * @param pathname - Request pathname
+ * @returns Captured segments, or undefined when the path does not match
+ */
+function matchPublicPath(
+  pattern: string,
+  pathname: string,
+): Readonly<Record<string, string>> | undefined {
+  const patternSegments = pattern.split("/");
+  const pathSegments = pathname.split("/");
+  if (patternSegments.length !== pathSegments.length) return undefined;
+  const parameters: Record<string, string> = {};
+  for (const [index, patternSegment] of patternSegments.entries()) {
+    const pathSegment = pathSegments[index] ?? "";
+    if (patternSegment.startsWith("{") && patternSegment.endsWith("}")) {
+      if (pathSegment.length === 0) return undefined;
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(pathSegment);
+      } catch {
+        return undefined;
+      }
+      parameters[patternSegment.slice(1, -1)] = decoded;
+      continue;
+    }
+    if (patternSegment !== pathSegment) return undefined;
+  }
+  return parameters;
+}
+
 async function executeSafely(
   id: PublicOperationId,
   request: Request,
   requestId: string,
   composition: PublicApiComposition,
   operations: PublicOperations | null,
+  pathParameters: Readonly<Record<string, string>> = {},
 ): Promise<Response> {
   try {
     if (composition.status === "unavailable" || operations === null) {
@@ -151,7 +181,14 @@ async function executeSafely(
         "Public API authentication or storage is currently unavailable.",
       );
     }
-    return await execute(id, request, requestId, composition.authenticator, operations);
+    return await execute(
+      id,
+      request,
+      requestId,
+      composition.authenticator,
+      operations,
+      pathParameters,
+    );
   } catch (error) {
     reportFailure(
       error,
@@ -180,6 +217,7 @@ async function execute(
   requestId: string,
   authenticator: OperationAuthenticator,
   operations: PublicOperations,
+  pathParameters: Readonly<Record<string, string>>,
 ): Promise<Response> {
   const definition = publicOperation(id);
   const scope = definition.scope;
@@ -215,35 +253,99 @@ async function execute(
     );
   }
   const access: PublicAuthorization = authorization.access;
-  let input: unknown;
+  const parsedInput = await parseOperationInput(definition, request, requestId, pathParameters);
+  if (!parsedInput.success) return parsedInput.response;
+  const result = await definition.invoke(operations, access, parsedInput.input);
+  return publicResultResponse(definition, requestId, result);
+}
+
+function notFoundProblem(requestId: string): Response {
+  return problem(
+    requestId,
+    404,
+    "not_found",
+    "Not found",
+    "No canonical API route matches this path.",
+  );
+}
+
+function methodNotAllowedProblem(
+  requestId: string,
+  pathMatches: readonly { route: PublicOperationDefinition }[],
+): Response {
+  const response = problem(
+    requestId,
+    405,
+    "method_not_allowed",
+    "Method not allowed",
+    "Use one of the methods listed in the Allow response header.",
+  );
+  response.headers.set(
+    "allow",
+    pathMatches.map(({ route }) => route.method.toUpperCase()).join(", "),
+  );
+  return response;
+}
+
+async function parseOperationInput(
+  definition: PublicOperationDefinition,
+  request: Request,
+  requestId: string,
+  pathParameters: Readonly<Record<string, string>>,
+): Promise<{ success: true; input: unknown } | { success: false; response: Response }> {
+  if (definition.pathSchema !== undefined) {
+    const parsed = definition.pathSchema.safeParse(pathParameters);
+    return parsed.success
+      ? { success: true, input: parsed.data }
+      : {
+          success: false,
+          response: validationProblem(
+            requestId,
+            parsed.error.issues,
+            "The path contains invalid fields.",
+          ),
+        };
+  }
   if (definition.requestSchema !== undefined) {
     const parsedBody = await readJson(request);
     if (!parsedBody.success) {
-      return problem(
-        requestId,
-        400,
-        "invalid_json",
-        "Invalid JSON",
-        "Send a JSON request body using Content-Type: application/json.",
-      );
+      return {
+        success: false,
+        response: problem(
+          requestId,
+          400,
+          "invalid_json",
+          "Invalid JSON",
+          "Send a JSON request body using Content-Type: application/json.",
+        ),
+      };
     }
     const parsed = definition.requestSchema.safeParse(parsedBody.value);
-    if (!parsed.success) {
-      return validationProblem(requestId, parsed.error.issues);
-    }
-    input = parsed.data;
-  } else if (definition.querySchema !== undefined) {
-    const parsed = definition.querySchema.safeParse(readQuery(request));
-    if (!parsed.success) {
-      return validationProblem(
-        requestId,
-        parsed.error.issues,
-        "The query string contains invalid fields.",
-      );
-    }
-    input = parsed.data;
+    return parsed.success
+      ? { success: true, input: parsed.data }
+      : { success: false, response: validationProblem(requestId, parsed.error.issues) };
   }
-  const result = await definition.invoke(operations, access, input);
+  if (definition.querySchema !== undefined) {
+    const parsed = definition.querySchema.safeParse(readQuery(request));
+    return parsed.success
+      ? { success: true, input: parsed.data }
+      : {
+          success: false,
+          response: validationProblem(
+            requestId,
+            parsed.error.issues,
+            "The query string contains invalid fields.",
+          ),
+        };
+  }
+  return { success: true, input: undefined };
+}
+
+function publicResultResponse(
+  definition: PublicOperationDefinition,
+  requestId: string,
+  result: PublicOperationResult,
+): Response {
   if (definition.resultMapping === "triggers") {
     if (!isTriggersResult(result)) throw new Error("invalid triggers operation result");
     return triggersResponse(requestId, result);
@@ -259,6 +361,10 @@ async function execute(
   if (definition.resultMapping === "daemon-revocation") {
     if (!isRevokeDaemonResult(result)) throw new Error("invalid daemon revocation result");
     return daemonRevocationResponse(requestId, result);
+  }
+  if (definition.resultMapping === "trigger-deletion") {
+    if (!isTriggerDeletionResult(result)) throw new Error("invalid trigger deletion result");
+    return triggerDeletionResponse(requestId, result);
   }
   return operationResponse(definition.resultMapping, requestId, result);
 }
@@ -289,7 +395,7 @@ function readQuery(request: Request): Record<string, string> {
 function operationResponse(
   mapping: Exclude<
     PublicOperationDefinition["resultMapping"],
-    "triggers" | "slack-channels" | "slack-messages" | "daemon-revocation"
+    "triggers" | "slack-channels" | "slack-messages" | "daemon-revocation" | "trigger-deletion"
   >,
   requestId: string,
   result: PublicOperationResult,
@@ -636,6 +742,14 @@ function isTriggerInstallationResult(
   );
 }
 
+function isTriggerDeletionResult(result: PublicOperationResult): result is DeleteTriggerResult {
+  return (
+    result.status === "infrastructure_unavailable" ||
+    result.status === "trigger_not_found" ||
+    (result.status === "deleted" && "name" in result)
+  );
+}
+
 function isProjectsResult(result: PublicOperationResult): result is ListProjectsResult {
   return ["listed", "infrastructure_unavailable"].includes(result.status);
 }
@@ -696,6 +810,27 @@ function isRevokeDaemonResult(result: PublicOperationResult): result is RevokeDa
   return ["revoked", "not_found", "daemon_online", "infrastructure_unavailable"].includes(
     result.status,
   );
+}
+
+function triggerDeletionResponse(requestId: string, result: DeleteTriggerResult): Response {
+  switch (result.status) {
+    case "deleted":
+      return success(requestId, 200, DeletedTriggerSchema, {
+        name: result.name,
+        deleted: true,
+      });
+    case "trigger_not_found":
+      return problem(
+        requestId,
+        404,
+        "trigger_not_found",
+        "Trigger not found",
+        "No active trigger with that name exists in the credential's organization.",
+      );
+    case "infrastructure_unavailable":
+      return infrastructureProblem(requestId);
+  }
+  return assertNever(result);
 }
 
 function daemonRevocationResponse(requestId: string, result: RevokeDaemonResult): Response {

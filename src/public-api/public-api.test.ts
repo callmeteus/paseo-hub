@@ -16,6 +16,7 @@ import {
   SlackChannelListSchema,
   SlackMessageListSchema,
   createPublicApi,
+  DeletedTriggerSchema,
   DispatchedManualRunSchema,
   EnrollmentTokenSchema,
   InstalledConfigurationSchema,
@@ -132,6 +133,76 @@ describe("public API interface", () => {
       assert.equal(ProblemSchema.parse(await response.json()).code, code, name);
       if (expectedStatus === 401) assert.equal(response.headers.get("www-authenticate"), "Bearer");
     }
+  });
+
+  it("deletes a trigger by name and reports an unknown name as not found", async () => {
+    const deletions: string[] = [];
+    const api = createPublicApi(
+      { status: "enabled", authenticator: authenticator() },
+      {
+        ...successfulOperations(),
+        deleteTrigger: (_authorization, input) => {
+          deletions.push(input.name);
+          return Promise.resolve(
+            input.name === "mention"
+              ? { status: "deleted", name: input.name }
+              : { status: "trigger_not_found" },
+          );
+        },
+      },
+    );
+
+    const deleted = await api.handle(deleteRequest("/api/v1/triggers/mention"));
+    assert.equal(deleted.status, 200);
+    assert.deepEqual(DeletedTriggerSchema.parse(await deleted.json()), {
+      name: "mention",
+      deleted: true,
+    });
+
+    const missing = await api.handle(deleteRequest("/api/v1/triggers/gone"));
+    assert.equal(missing.status, 404);
+    assert.equal(ProblemSchema.parse(await missing.json()).code, "trigger_not_found");
+
+    const tooDeep = await api.handle(deleteRequest("/api/v1/triggers/mention/extra"));
+    assert.equal(tooDeep.status, 404);
+    assert.equal(ProblemSchema.parse(await tooDeep.json()).code, "not_found");
+
+    const malformed = await api.handle(deleteRequest("/api/v1/triggers/not%20a%20name"));
+    assert.equal(malformed.status, 400);
+    assert.equal(ProblemSchema.parse(await malformed.json()).code, "invalid_request");
+
+    const wrongMethod = await api.handle(
+      new Request("https://hub.test/api/v1/triggers/mention", {
+        method: "POST",
+        headers: { authorization: "Bearer valid" },
+      }),
+    );
+    assert.equal(wrongMethod.status, 405);
+    assert.equal(wrongMethod.headers.get("allow"), "DELETE");
+
+    assert.deepEqual(deletions, ["mention", "gone"]);
+  });
+
+  it("requires the install scope to delete a trigger", async () => {
+    let authorizedScope: string | undefined;
+    const api = createPublicApi(
+      {
+        status: "enabled",
+        authenticator: {
+          authorize(_request, requiredScope) {
+            authorizedScope = requiredScope;
+            return Promise.resolve({ status: "forbidden" });
+          },
+        },
+      },
+      successfulOperations(),
+    );
+
+    const denied = await api.handle(deleteRequest("/api/v1/triggers/mention"));
+
+    assert.equal(denied.status, 403);
+    assert.equal(ProblemSchema.parse(await denied.json()).code, "insufficient_scope");
+    assert.equal(authorizedScope, "configuration:install");
   });
 
   it("maps direct success representations and domain failures for every operation", async () => {
@@ -370,6 +441,7 @@ describe("generated public OpenAPI", () => {
       "/api/v1/triggers",
       "/api/v1/triggers/install",
       "/api/v1/triggers/validate",
+      "/api/v1/triggers/{name}",
     ]);
     const expectations = {
       "/api/v1/configurations/install": [
@@ -386,6 +458,18 @@ describe("generated public OpenAPI", () => {
       ],
       "/api/v1/setup-resources": ["configuration:validate", ["200", "401", "403", "500", "503"]],
       "/api/v1/triggers": ["configuration:validate", ["200", "401", "403", "500", "503"]],
+      "/api/v1/triggers/install": [
+        "configuration:install",
+        ["201", "400", "401", "403", "422", "503"],
+      ],
+      "/api/v1/triggers/validate": [
+        "configuration:validate",
+        ["200", "400", "401", "403", "422", "503"],
+      ],
+      "/api/v1/triggers/{name}": [
+        "configuration:install",
+        ["200", "400", "401", "403", "404", "500", "503"],
+      ],
       "/api/v1/slack/channels": [
         "configuration:validate",
         ["200", "400", "401", "403", "404", "409", "500", "503"],
@@ -406,15 +490,7 @@ describe("generated public OpenAPI", () => {
       ],
     } as const;
     for (const [path, [scope, statuses]] of Object.entries(expectations)) {
-      const operation =
-        path === "/api/v1/projects" ||
-        path === "/api/v1/triggers" ||
-        path === "/api/v1/configuration-resources" ||
-        path === "/api/v1/setup-resources" ||
-        path === "/api/v1/slack/channels" ||
-        path === "/api/v1/slack/messages"
-          ? publicOpenApiDocument.paths?.[path]?.get
-          : publicOpenApiDocument.paths?.[path]?.post;
+      const operation = openApiOperation(path);
       assert.ok(operation?.operationId);
       assert.deepEqual(operation.security, [{ bearerAuth: [] }]);
       assert.deepEqual(Reflect.get(operation, "x-required-scopes"), [scope]);
@@ -457,7 +533,7 @@ describe("generated public OpenAPI", () => {
       Object.entries(publicOpenApiDocument.paths ?? {})
         .filter(([path]) => !path.startsWith("/api/v1/cli-authorizations"))
         .map(([path, item]) => {
-          const method = item?.get === undefined ? "post" : "get";
+          const method = publicPathMethod(item);
           const operation = item?.[method];
           const extension = z.object({ "x-required-scopes": z.array(z.string()) }).parse(operation);
           return {
@@ -485,6 +561,32 @@ describe("generated public OpenAPI", () => {
     ProblemSchema.parse(await failure.json());
   });
 });
+
+const GET_PATHS = new Set([
+  "/api/v1/projects",
+  "/api/v1/triggers",
+  "/api/v1/configuration-resources",
+  "/api/v1/setup-resources",
+  "/api/v1/slack/channels",
+  "/api/v1/slack/messages",
+]);
+
+function openApiOperation(path: string) {
+  if (path === "/api/v1/triggers/{name}") return publicOpenApiDocument.paths?.[path]?.delete;
+  return GET_PATHS.has(path)
+    ? publicOpenApiDocument.paths?.[path]?.get
+    : publicOpenApiDocument.paths?.[path]?.post;
+}
+
+function publicPathMethod(item: {
+  get?: unknown;
+  post?: unknown;
+  delete?: unknown;
+}): "get" | "post" | "delete" {
+  if (item.get !== undefined) return "get";
+  if (item.delete !== undefined) return "delete";
+  return "post";
+}
 
 function authenticator(
   outcome: "authorized" | "unauthorized" | "forbidden" | "unavailable" = "authorized",
@@ -526,6 +628,8 @@ function successfulOperations(): PublicOperations {
         version: 1,
         active: true,
       }),
+    deleteTrigger: (_authorization, input) =>
+      Promise.resolve({ status: "deleted", name: input.name }),
     listProjects: () =>
       Promise.resolve({
         status: "listed",
@@ -621,6 +725,13 @@ function request(
       ...(options.requestId === undefined ? {} : { "x-request-id": options.requestId }),
     },
     ...(options.body === undefined ? {} : { body: options.body }),
+  });
+}
+
+function deleteRequest(path: string): Request {
+  return new Request(`https://hub.test${path}`, {
+    method: "DELETE",
+    headers: { authorization: "Bearer valid" },
   });
 }
 

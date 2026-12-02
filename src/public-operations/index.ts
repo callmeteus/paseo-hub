@@ -68,6 +68,18 @@ export function createPublicOperations(
         return storageUnavailableOrThrow(error);
       }
     },
+    async deleteTrigger(authorization, input) {
+      try {
+        const removed = await triggerCapability(capabilities, authorization.organizationId).remove(
+          input.name,
+        );
+        return removed === undefined
+          ? { status: "trigger_not_found" }
+          : { status: "deleted", name: removed.name };
+      } catch (error) {
+        return storageUnavailableOrThrow(error);
+      }
+    },
     async listProjects(authorization) {
       try {
         return {

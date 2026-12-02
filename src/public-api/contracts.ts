@@ -25,6 +25,13 @@ export const TriggerYamlRequestSchema = z
     description: "One self-contained Paseo trigger YAML document.",
   });
 
+export const DeleteTriggerPathSchema = z
+  .object({
+    name: z.string().regex(/^[a-z][a-z0-9_-]*$/u, "Use the trigger document's own name."),
+  })
+  .strict()
+  .openapi("DeleteTriggerPath");
+
 export const ValidatedTriggerSchema = z
   .object({ name: z.string(), valid: z.literal(true) })
   .strict()
@@ -40,6 +47,11 @@ export const InstalledTriggerSchema = z
   })
   .strict()
   .openapi("InstalledTrigger");
+
+export const DeletedTriggerSchema = z
+  .object({ name: z.string(), deleted: z.literal(true) })
+  .strict()
+  .openapi("DeletedTrigger");
 
 export const StartCliAuthorizationRequestSchema = z
   .object({})
