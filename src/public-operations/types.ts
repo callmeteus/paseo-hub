@@ -142,9 +142,18 @@ export interface TriggerYamlInput {
   yaml: string;
 }
 
+export interface DeleteTriggerInput {
+  name: string;
+}
+
 export type ValidateTriggerResult =
   | { status: "valid"; name: string; valid: true }
   | { status: "invalid_trigger"; issues: readonly DomainIssue[] }
+  | InfrastructureUnavailable;
+
+export type DeleteTriggerResult =
+  | { status: "deleted"; name: string }
+  | { status: "trigger_not_found" }
   | InfrastructureUnavailable;
 
 export type InstallTriggerResult =
@@ -240,6 +249,10 @@ export interface PublicOperations {
     authorization: PublicAuthorization,
     input: TriggerYamlInput,
   ): Promise<InstallTriggerResult>;
+  deleteTrigger(
+    authorization: PublicAuthorization,
+    input: DeleteTriggerInput,
+  ): Promise<DeleteTriggerResult>;
   listProjects(authorization: PublicAuthorization): Promise<ListProjectsResult>;
   listConfigurationResources(
     authorization: PublicAuthorization,
@@ -320,6 +333,7 @@ export interface PublicOperationCapabilities {
       credentialId: string;
       credentialKind: "apiKey" | "cliCredential" | "daemon";
     }): Promise<{ triggerId: string; name: string; revisionId: string; version: number }>;
+    remove(name: string): Promise<{ name: string } | undefined>;
   };
   configurationForProject(projectId: string): {
     validateBundle(

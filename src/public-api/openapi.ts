@@ -106,7 +106,9 @@ for (const definition of publicOperationManifest) {
     description: definition.description,
     tags: [definition.tag],
     security: [{ bearerAuth: [] }],
-    ...(definition.requestSchema === undefined && definition.querySchema === undefined
+    ...(definition.requestSchema === undefined &&
+    definition.querySchema === undefined &&
+    definition.pathSchema === undefined
       ? {}
       : {
           request: {
@@ -119,6 +121,7 @@ for (const definition of publicOperationManifest) {
                   },
                 }),
             ...(definition.querySchema === undefined ? {} : { query: definition.querySchema }),
+            ...(definition.pathSchema === undefined ? {} : { params: definition.pathSchema }),
           },
         }),
     responses,

@@ -1,5 +1,6 @@
 import type { ApiKeyScope } from "../auth/api-key-contract.js";
 import type {
+  DeleteTriggerResult,
   DispatchManualRunResult,
   InstallConfigurationResult,
   RevokeDaemonResult,
@@ -16,8 +17,10 @@ import type {
   ValidateTriggerResult,
 } from "../public-operations/index.js";
 import {
+  DeleteTriggerPathSchema,
   DispatchManualRunRequestSchema,
   DispatchedManualRunSchema,
+  DeletedTriggerSchema,
   EnrollmentTokenSchema,
   InstallConfigurationRequestSchema,
   InstalledConfigurationSchema,
@@ -44,6 +47,7 @@ export type PublicOperationId =
   | "readSlackMessages"
   | "validateTrigger"
   | "installTrigger"
+  | "deleteTrigger"
   | "listProjects"
   | "listConfigurationResources"
   | "listSetupResources"
@@ -54,7 +58,7 @@ export type PublicOperationId =
 
 export interface PublicOperationDefinition {
   id: PublicOperationId;
-  method: "get" | "post";
+  method: "get" | "post" | "delete";
   path: string;
   scope: ApiKeyScope;
   requestSchema?:
@@ -63,8 +67,10 @@ export interface PublicOperationDefinition {
     | typeof RevokeDaemonRequestSchema
     | typeof TriggerYamlRequestSchema;
   querySchema?: typeof SlackChannelsQuerySchema | typeof SlackMessagesQuerySchema;
+  pathSchema?: typeof DeleteTriggerPathSchema;
   successSchema:
     | typeof InstalledTriggerSchema
+    | typeof DeletedTriggerSchema
     | typeof ValidatedTriggerSchema
     | typeof InstalledConfigurationSchema
     | typeof ValidatedConfigurationSchema
@@ -81,6 +87,7 @@ export interface PublicOperationDefinition {
   resultMapping:
     | "trigger-validation"
     | "triggers"
+    | "trigger-deletion"
     | "slack-channels"
     | "slack-messages"
     | "trigger-installation"
@@ -107,6 +114,7 @@ export interface PublicOperationDefinition {
     | ReadSlackMessagesResult
     | ValidateTriggerResult
     | InstallTriggerResult
+    | DeleteTriggerResult
     | ListConfigurationResourcesResult
     | ListSetupResourcesResult
     | ValidateConfigurationResult
@@ -235,6 +243,31 @@ export const publicOperationManifest: readonly PublicOperationDefinition[] = [
     },
     invoke: (operations, authorization, input) =>
       operations.installTrigger(authorization, TriggerYamlRequestSchema.parse(input)),
+  },
+  {
+    id: "deleteTrigger",
+    method: "delete",
+    path: "/api/v1/triggers/{name}",
+    scope: "configuration:install",
+    pathSchema: DeleteTriggerPathSchema,
+    successSchema: DeletedTriggerSchema,
+    successStatus: 200,
+    resultMapping: "trigger-deletion",
+    summary: "Delete one trigger",
+    description:
+      "Deletes an organization trigger by its YAML name. The trigger's stored runtime stops matching events and the next git sync drops its file.",
+    tag: "Triggers",
+    responses: {
+      200: "The trigger no longer exists.",
+      400: "The trigger name in the path is malformed.",
+      401: "The bearer credential is missing, malformed, or revoked.",
+      403: "The bearer credential lacks configuration:install.",
+      404: "No trigger with that name exists in the credential's organization.",
+      500: "The operation failed unexpectedly.",
+      503: "Hub authentication or storage is unavailable.",
+    },
+    invoke: (operations, authorization, input) =>
+      operations.deleteTrigger(authorization, DeleteTriggerPathSchema.parse(input)),
   },
   {
     id: "listProjects",

@@ -47,7 +47,7 @@ import {
 import { createManualRunProvider } from "./triggers/manual/provider.js";
 import { createWebhookProvider } from "./triggers/webhook/provider.js";
 import { receiveAutomationWebhook } from "./triggers/webhook/receive.js";
-import { OrganizationTriggerStore } from "./triggers/store.js";
+import { createTriggerPublicCapability } from "./triggers/public-operations.js";
 import { DaemonRegistration } from "./daemons/registration.js";
 import { CliAuthorizations } from "./cli-authorizations/index.js";
 import type { BrowserOrganizationAccess } from "./auth/browser-organization-access.js";
@@ -420,49 +420,7 @@ function createAppPublicOperations(
       (daemonId) => activeDaemons?.has(daemonId) === true,
     ),
     {
-      triggerForOrganization: (organizationId) => {
-        const store = new OrganizationTriggerStore(database, organizationId, daemonAgentValidator);
-        return {
-          async list() {
-            return Promise.all(
-              (await store.list()).map(async (trigger) => ({
-                id: trigger.id,
-                name: trigger.name,
-                enabled: trigger.enabled,
-                format: trigger.format,
-                yaml: (await store.activeRevision(trigger)).yaml,
-              })),
-            );
-          },
-          async validate(yaml) {
-            const prepared = await store.validate(yaml);
-            return { name: prepared.compiled.authored.name };
-          },
-          async install(input) {
-            const prepared = await store.validate(input.yaml);
-            const existing = (await store.list()).find(
-              ({ name }) => name === prepared.compiled.authored.name,
-            );
-            const trigger = await store.save({
-              ...(existing === undefined ? {} : { triggerId: existing.id }),
-              yaml: input.yaml,
-              userId: null,
-              sourceEvidence: {
-                kind: credentialEvidenceKind(input.credentialKind),
-                credentialId: input.credentialId,
-                authoredFormat: "self_contained_trigger_v1",
-              },
-            });
-            const revision = await store.activeRevision(trigger);
-            return {
-              triggerId: trigger.id,
-              name: trigger.name,
-              revisionId: revision.id,
-              version: revision.version,
-            };
-          },
-        };
-      },
+      triggerForOrganization: createTriggerPublicCapability(database, daemonAgentValidator),
       configurationForProject,
       validateBundleForOrganization: (organizationId, files) =>
         validateHubBundleForOrganization(
@@ -600,20 +558,4 @@ function createAppDaemonModule(
 
 function appScheduleSource(database: Database | null): TriggerSource | undefined {
   return database === null ? undefined : createScheduleSource(database.schedules);
-}
-
-/**
- * Names who saved a trigger, for the revision evidence.
- *
- * @param kind - Credential that called the public install operation
- * @returns Evidence kind stored on the revision
- */
-function credentialEvidenceKind(kind: "apiKey" | "cliCredential" | "daemon"): string {
-  if (kind === "apiKey") {
-    return "api-key";
-  }
-  if (kind === "daemon") {
-    return "daemon";
-  }
-  return "cli-credential";
 }

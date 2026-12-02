@@ -248,6 +248,7 @@ describe("HTTP failure ownership", () => {
       listTriggers: failOperation,
       validateTrigger: failOperation,
       installTrigger: failOperation,
+      deleteTrigger: failOperation,
       listProjects: failOperation,
       listConfigurationResources: failOperation,
       listSetupResources: failOperation,

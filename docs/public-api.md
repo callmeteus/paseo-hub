@@ -5,11 +5,17 @@ Hub exposes organization-scoped operator operations under `/api/v1`:
 | Operation                                   | Scope                    | Endpoint                                 |
 | ------------------------------------------- | ------------------------ | ---------------------------------------- |
 | List active projects                        | `projects:read`          | `GET /api/v1/projects`                   |
+| List active triggers                        | `configuration:validate` | `GET /api/v1/triggers`                   |
+| Validate one trigger                        | `configuration:validate` | `POST /api/v1/triggers/validate`         |
+| Install one trigger                         | `configuration:install`  | `POST /api/v1/triggers/install`          |
+| Delete one trigger                          | `configuration:install`  | `DELETE /api/v1/triggers/{name}`         |
 | Validate configuration without writing      | `configuration:validate` | `POST /api/v1/configurations/validate`   |
 | List resolvable configuration resources     | `configuration:validate` | `GET /api/v1/configuration-resources`    |
 | Install and activate configuration          | `configuration:install`  | `POST /api/v1/configurations/install`    |
 | Dispatch a durable manual run               | `runs:dispatch`          | `POST /api/v1/manual-runs`               |
 | Issue a short-lived daemon enrollment token | `daemons:enroll`         | `POST /api/v1/daemons/enrollment-tokens` |
+
+`DELETE /api/v1/triggers/{name}` removes the trigger the same way the dashboard does: the stored runtime stops matching events and the next automation git sync drops `{name}.yml`. It returns `200` with `{ "name": "...", "deleted": true }` and `404` when the organization has no trigger with that name. The name segment is the trigger document's own `name`, not its UUID.
 
 Create a scoped API key in the Hub dashboard or approve `paseo hub login` in the browser, then send the resulting organization credential as `Authorization: Bearer <credential>`. CLI credentials carry all current operator scopes, are stored server-side only as verifiers, and can be revoked under Settings → API keys → CLI logins. They are not daemon credentials.
 
