@@ -398,6 +398,7 @@ export class DurableWorkflowEngine {
       context,
       next.id,
       deadlineAt,
+      envFilesBefore(trigger.steps, steps, step.id),
     );
     if (preparedIntent === undefined) {
       // The run was failed while building the intent. Clearing the wakeup here
@@ -530,7 +531,7 @@ export class DurableWorkflowEngine {
     const request = step.http;
     if (request === undefined) return;
     try {
-      const files = envFilesForHttp(triggerSteps, stepRuns, step.id);
+      const files = envFilesBefore(triggerSteps, stepRuns, step.id);
       const env = loadEnvFiles(files, process.env["HOME"] ?? "");
       const headers: Record<string, string> = {};
       const secrets: string[] = [];
@@ -659,6 +660,7 @@ export class DurableWorkflowEngine {
     stepRunId: string,
     deadlineAt: Date,
     executionId: string,
+    priorEnvFiles: readonly string[],
   ): Promise<LaunchMachineIntent | "deferred" | undefined> {
     try {
       return await this.buildStepIntentOrFail(
@@ -671,6 +673,7 @@ export class DurableWorkflowEngine {
         stepRunId,
         deadlineAt,
         executionId,
+        priorEnvFiles,
       );
     } catch (error) {
       if (error instanceof AnyDaemonUnavailable) return "deferred";
@@ -830,6 +833,7 @@ export class DurableWorkflowEngine {
     stepRunId: string,
     deadlineAt: Date,
     executionId: string,
+    priorEnvFiles: readonly string[],
   ): Promise<LaunchMachineIntent | undefined> {
     const database = this.options.database;
     if (database === null) return undefined;
@@ -846,6 +850,7 @@ export class DurableWorkflowEngine {
         executionId,
         this.options.readPromptInstruction,
         () => this.pickAnyDaemon(run.organizationId),
+        priorEnvFiles,
       );
     } catch (error) {
       if (
@@ -918,6 +923,7 @@ export class DurableWorkflowEngine {
     context: ExpressionContext,
     stepRunId: string,
     deadlineAt: Date,
+    priorEnvFiles: readonly string[],
   ): Promise<{ executionId: string; intent: LaunchMachineIntent } | "deferred" | undefined> {
     const existing = await this.options.database?.findAgentExecutionByWorkflowStepRunId(stepRunId);
     if (existing?.launchIntent !== null && existing?.launchIntent !== undefined) {
@@ -941,6 +947,7 @@ export class DurableWorkflowEngine {
       stepRunId,
       deadlineAt,
       executionId,
+      priorEnvFiles,
     );
     if (intent === undefined) return undefined;
     if (intent === "deferred") return "deferred";
@@ -1237,10 +1244,14 @@ export class DurableWorkflowEngine {
   }
 }
 
-function deniedToolsInput(trigger: { deniedTools?: readonly string[] | undefined }): {
+function deniedToolsInput(
+  trigger: { deniedTools?: readonly string[] | undefined },
+  step: { deniedTools?: readonly string[] | undefined },
+): {
   deniedTools?: readonly string[];
 } {
-  return trigger.deniedTools === undefined ? {} : { deniedTools: trigger.deniedTools };
+  const names = [...new Set([...(trigger.deniedTools ?? []), ...(step.deniedTools ?? [])])];
+  return names.length === 0 ? {} : { deniedTools: names };
 }
 
 function unattendedLaunchInput(
@@ -1278,6 +1289,7 @@ async function buildStepIntent(
   executionId: string,
   readPromptInstruction: PromptInstructionReader | undefined,
   pickAnyDaemon: (() => Promise<{ id: string; slug: string } | undefined>) | undefined,
+  priorEnvFiles: readonly string[] = [],
 ): Promise<LaunchMachineIntent> {
   if (isCompiledStaticStep(step)) {
     throw new Error(`step ${step.id} does not launch an agent`);
@@ -1329,7 +1341,7 @@ async function buildStepIntent(
       ...(composed.instructions.length === 0 ? {} : { instructions: composed.instructions }),
       agent,
       allowOutputs: slackReactGrant(step.allowOutputs, run.outputContext),
-      ...deniedToolsInput(trigger),
+      ...deniedToolsInput(trigger, step),
       ...replyGuardInput(trigger),
       ...unattendedLaunchInput(step, trigger.locale),
       timeoutMs: step.maxRuntimeMs,
@@ -1343,48 +1355,72 @@ async function buildStepIntent(
       configurationRevisionId: run.configurationRevisionId,
       hubConfig: configuration,
     }),
-    ...(step.continuation === undefined
-      ? {}
-      : {
-          continuation: {
-            key: continuationKey(step.continuation, run.conversation, (value) =>
-              renderExpressionTemplate(value, context),
-            ),
-            ...(!("restoreArchived" in step.continuation) ||
-            step.continuation.restoreArchived === undefined
-              ? {}
-              : { restoreArchived: step.continuation.restoreArchived }),
-            compatibility: {
-              // Model, thinking, and Fast are chosen per run. They stay off the
-              // fingerprint so an existing thread is not abandoned when they change.
-              agent: continuationAgentIdentity(agent),
-              target: environment,
-              // Preserve existing visible-session fingerprints when using the default.
-              ...(step.background ? { background: true } : {}),
-              env: step.env ?? {},
-              github: step.github ?? null,
-              interactiveQuestions: interactiveQuestionPolicy(step),
-            },
-          },
-        }),
+    ...continuationLaunch(step, agent, environment, run, context),
+    ...declaredServerLaunch(step, priorEnvFiles),
     workflowStepRunId: stepRunId,
     ...(step.output === undefined ? {} : { outputSchema: step.output.schema }),
     deadlineAt,
   };
 }
 
+function continuationLaunch(
+  step: CompiledStep,
+  agent: ReturnType<typeof materializeAgent>,
+  environment: CompiledProjectConfiguration["environments"][number],
+  run: Extract<Awaited<ReturnType<Database["findTriggerRunById"]>>, { outcome: "accepted" }>,
+  context: ExpressionContext,
+): { continuation: NonNullable<LaunchMachineIntent["continuation"]> } | Record<string, never> {
+  if (step.continuation === undefined) return {};
+  const policy = step.continuation;
+  return {
+    continuation: {
+      key: continuationKey(policy, run.conversation, (value) =>
+        renderExpressionTemplate(value, context),
+      ),
+      ...(!("restoreArchived" in policy) || policy.restoreArchived === undefined
+        ? {}
+        : { restoreArchived: policy.restoreArchived }),
+      compatibility: {
+        // Model, thinking, and Fast are chosen per run. They stay off the
+        // fingerprint so an existing thread is not abandoned when they change.
+        agent: continuationAgentIdentity(agent),
+        target: environment,
+        // Preserve existing visible-session fingerprints when using the default.
+        ...(step.background ? { background: true } : {}),
+        env: step.env ?? {},
+        github: step.github ?? null,
+        interactiveQuestions: interactiveQuestionPolicy(step),
+        ...(step.mcpServers === undefined ? {} : { mcpServers: step.mcpServers }),
+      },
+    },
+  };
+}
+
+function declaredServerLaunch(
+  step: CompiledStep,
+  priorEnvFiles: readonly string[],
+):
+  | { mcpServers: NonNullable<CompiledStep["mcpServers"]>; mcpEnvFiles?: string[] }
+  | Record<string, never> {
+  if (step.mcpServers === undefined) return {};
+  return {
+    mcpServers: step.mcpServers,
+    ...(priorEnvFiles.length === 0 ? {} : { mcpEnvFiles: [...priorEnvFiles] }),
+  };
+}
+
 /**
- * Dotenv files from env steps that already succeeded before this HTTP call.
+ * Dotenv files from env steps that already succeeded before this step.
  *
  * The file list lives on the compiled step. The secret values are read again
- * when the request is made, so they are not stored on the run.
+ * when the request or the MCP session is created, so they are not stored on the run.
  *
  * @param triggerSteps - Compiled steps in order
  * @param stepRuns - Status of each step in this run
- * @param stepId - HTTP step that needs the files
+ * @param stepId - Step that needs the files
  * @returns Paths, in the order the workflow named them
  */
-function envFilesForHttp(
+function envFilesBefore(
   triggerSteps: readonly CompiledStep[],
   stepRuns: readonly { stepId: string; status: string }[],
   stepId: string,

@@ -31,6 +31,8 @@ const PRESERVE_KEYS = [
   "background",
   "allow_questions",
   "runtime_warning",
+  "denied_tools",
+  "mcp_servers",
 ] as const;
 
 export interface AgentFields {

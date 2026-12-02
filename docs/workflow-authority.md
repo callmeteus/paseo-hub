@@ -93,4 +93,7 @@ only until revocation succeeds or the token expires.
 When upgrading from a version with process-owned credentials, let active credentialed runs
 finish before restarting Hub. That version cannot hand its in-memory leases to the replacement.
 
+Declared MCP servers on a trigger use the same materialized environment for header
+and process environment templates. See `docs/trigger-mcp-servers.md`.
+
 Public workflow-authority guidance lives in the Paseo repository under `public-docs/`.

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "vitest";
+import { mcpPreflightReason } from "../mcp/schema.js";
 import { agentFailureNotice, organizationBillingUrl } from "./failure-notice.js";
 import { createMemoryDatabase } from "../db/memory.js";
 
@@ -177,4 +178,36 @@ it("never leaks the raw failure reason into the notice", async () => {
       assert.equal(notice.startsWith("Paseo agent failed:"), false);
     }
   }
+});
+
+it("tells the conversation which tool server failed, without the header", async () => {
+  const missing = mcpPreflightReason({
+    server: "tools",
+    kind: "missing_tools",
+    missingTools: ["alpha", "beta"],
+  });
+  assert.equal(
+    await agentFailureNotice(missing, "org-1", async () => {
+      throw new Error("should not need a billing URL");
+    }),
+    "I could not start: the tool server `tools` is missing the tools `alpha`, `beta`. Nobody needs to repeat the request: tell whoever looks after that server.",
+  );
+  assert.equal(
+    await agentFailureNotice(
+      missing,
+      "org-1",
+      async () => {
+        throw new Error("should not need a billing URL");
+      },
+      { locale: "pt-BR" },
+    ),
+    "Não consegui começar: faltam as ferramentas `alpha`, `beta` no servidor de ferramentas `tools`. Ninguém precisa repetir o pedido: avise quem cuida do servidor.",
+  );
+  const unreachable = mcpPreflightReason({ server: "tools", kind: "unreachable" });
+  const notice = await agentFailureNotice(unreachable, "org-1", async () => {
+    throw new Error("should not need a billing URL");
+  });
+  assert.match(notice, /did not respond/u);
+  assert.equal(notice.includes("Bearer"), false);
+  assert.equal(notice.includes(unreachable), false);
 });

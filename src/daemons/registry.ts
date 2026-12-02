@@ -57,6 +57,7 @@ interface ActiveSocket {
   presenceReady: Promise<void>;
   providerSnapshotSupported: boolean;
   automationFilesSupported: boolean;
+  mcpPreflightSupported: boolean;
 }
 
 export type DaemonSessionProtocol = "legacy" | "session-v1";
@@ -101,6 +102,7 @@ export class ActiveDaemonRegistry {
       presenceReady: Promise.resolve(),
       providerSnapshotSupported: false,
       automationFilesSupported: false,
+      mcpPreflightSupported: false,
     };
     this.active.set(daemon.id, active);
     previous?.agents.close();
@@ -168,6 +170,8 @@ export class ActiveDaemonRegistry {
       refreshProviderSnapshot: (options) => this.refreshProviderSnapshot(daemonId, options),
       validateAgentConfiguration: (agent) => this.validateAgentConfiguration(daemonId, agent),
       automationFilesSupported: active.automationFilesSupported,
+      mcpPreflightSupported: active.mcpPreflightSupported,
+      preflightMcpServers: (servers, cwd) => active.agents.preflightMcpServers(servers, cwd),
     };
   }
 
@@ -307,6 +311,7 @@ export class ActiveDaemonRegistry {
         serverInfo.data.message.payload.permissions,
         serverInfo.data.message.payload.features?.providersSnapshot === true,
         serverInfo.data.message.payload.features?.hubAutomationFiles === true,
+        serverInfo.data.message.payload.features?.hubMcpPreflight === true,
       );
       return;
     }
@@ -328,6 +333,7 @@ export class ActiveDaemonRegistry {
     permissions: readonly string[],
     providerSnapshotSupported = false,
     automationFilesSupported = false,
+    mcpPreflightSupported = false,
   ): void {
     if (!samePermissions(permissions, active.daemon.permissions)) {
       active.socket.close(4403, "daemon session permissions do not match enrollment");
@@ -335,6 +341,7 @@ export class ActiveDaemonRegistry {
     }
     active.providerSnapshotSupported = providerSnapshotSupported;
     active.automationFilesSupported = automationFilesSupported;
+    active.mcpPreflightSupported = mcpPreflightSupported;
     this.markReady(active);
   }
 

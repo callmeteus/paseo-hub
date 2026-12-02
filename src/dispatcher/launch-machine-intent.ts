@@ -5,6 +5,7 @@ import type { JsonValue } from "../config/compiler.js";
 import type { CompiledGitHubAuthority } from "../config/github-authority.js";
 import type { Guardrail } from "../workflows/guardrails.js";
 import type { RuntimeWarning } from "../config/runtime-warning.js";
+import type { CompiledMcpServers } from "../mcp/schema.js";
 
 export const DEFAULT_STARTUP_TIMEOUT_MS = 120_000;
 
@@ -50,8 +51,15 @@ export interface LaunchMachineIntent {
   instructions?: readonly LaunchInstruction[];
   agent: TriggerAgentConfig;
   allowOutputs: readonly AllowedOutput[];
-  /** Tool names this run must not use, from the trigger's `denied_tools`. */
+  /** Tool names this run must not use. Trigger and step lists are combined. */
   deniedTools?: readonly string[];
+  /**
+   * MCP servers declared on the step. Header values are templates, not secrets.
+   * The daemon resolves them when it creates the agent session.
+   */
+  mcpServers?: CompiledMcpServers;
+  /** Dotenv paths from env steps that already succeeded. Values are read at launch. */
+  mcpEnvFiles?: readonly string[];
   /** When true, the provider's interactive question tool stays available. */
   allowQuestions?: boolean;
   /** Lead before the hard deadline. Absent means 10% of this run's max runtime. */

@@ -1251,7 +1251,8 @@ export class HubE2E {
     return records.filter(
       (record) =>
         record !== undefined &&
-        record.config.mcpServers?.["hub"]?.url?.endsWith(`/agent-executions/${executionId}/mcp`),
+        typeof record.config.mcpServers?.["hub"]?.url === "string" &&
+        record.config.mcpServers["hub"].url.endsWith(`/agent-executions/${executionId}/mcp`),
     );
   }
 

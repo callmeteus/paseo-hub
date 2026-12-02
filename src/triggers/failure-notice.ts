@@ -1,6 +1,7 @@
 import { decodeEntitlementDenialFailureReason } from "../entitlements/denial.js";
 import type { Database } from "../db/types.js";
 import { message, type MessageKey } from "../i18n/messages.js";
+import { readMcpPreflightReason, type McpPreflightFailure } from "../mcp/schema.js";
 
 export function isExecutionLimitDenial(reason: string): boolean {
   const denial = decodeEntitlementDenialFailureReason(reason);
@@ -31,6 +32,28 @@ const UNKNOWN_NOTICE: MessageKey = "failure.unknown";
  * @param reason - Failure reason recorded on the run
  * @returns The catalog key of the notice to post
  */
+function mcpPreflightNotice(failure: McpPreflightFailure, locale: string | undefined): string {
+  if (failure.kind === "missing_tools") {
+    const tools = (failure.missingTools ?? [])
+      .map((tool) => `\`${tool.replaceAll("`", "'")}\``)
+      .join(", ");
+    return message(locale, "failure.mcpMissingTools", { server: failure.server, tools });
+  }
+  if (failure.kind === "unset_env") {
+    return message(locale, "failure.mcpUnsetEnv", {
+      server: failure.server,
+      name: failure.name ?? "",
+    });
+  }
+  if (failure.kind === "header") {
+    return message(locale, "failure.mcpHeader", { server: failure.server });
+  }
+  if (failure.kind === "unsupported") {
+    return message(locale, "failure.mcpUnsupported", { server: failure.server });
+  }
+  return message(locale, "failure.mcpUnreachable", { server: failure.server });
+}
+
 function agentFailureMessageKey(reason: string): MessageKey {
   if (TIMEOUT_FAILURE_REASONS.has(reason)) return TIMEOUT_NOTICE;
   if (IDLE_FAILURE_REASONS.has(reason)) return IDLE_NOTICE;
@@ -53,6 +76,8 @@ export async function agentFailureNotice(
   billingUrlForOrganization: (organizationId: string) => Promise<string>,
   options: { now?: Date; locale?: string | undefined } = {},
 ): Promise<string> {
+  const preflight = readMcpPreflightReason(reason);
+  if (preflight !== undefined) return mcpPreflightNotice(preflight, options.locale);
   if (!isExecutionLimitDenial(reason))
     return message(options.locale, agentFailureMessageKey(reason));
   const denial = decodeEntitlementDenialFailureReason(reason)!;

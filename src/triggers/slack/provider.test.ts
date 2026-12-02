@@ -13,6 +13,7 @@ import { resetSlackAgentSurfaceForTests } from "./agent-surface.js";
 import { normalizeSlackEvent } from "./events.js";
 import { slackChoiceArrival } from "./feedback.js";
 import { createSlackTriggerProvider } from "./provider.js";
+import { mcpPreflightReason } from "../../mcp/schema.js";
 import { isAcceptedTriggerProviderMatch } from "../index.js";
 
 describe("Slack Phase 1 trigger provider", () => {
@@ -1247,6 +1248,38 @@ describe("Slack Phase 1 trigger provider", () => {
           "Tive um problema e parei antes de terminar. Me marque de novo para tentar outra vez.",
       },
     ]);
+  });
+
+  it("posts a missing tool server in the trigger locale", async () => {
+    const database = createMemoryDatabase();
+    const base = configuration();
+    const { project, revision, store } = await createActiveProjectConfiguration(
+      database,
+      { ...base, triggers: [{ ...base.triggers[0]!, locale: "pt-BR" }] },
+      { organizationId: "org-1" },
+    );
+    const client = new RecordingSlackClient();
+    const provider = createSlackTriggerProvider({
+      configurationStoreForProject: () => store,
+      botUserIdForWorkspace: () => Promise.resolve("UBOT"),
+      client,
+    });
+    const match = (await provider.match(external(project.id, revision.id)))[0];
+    if (!isAcceptedTriggerProviderMatch(match)) throw new Error("expected accepted match");
+
+    await provider.onAgentExecutionFailed?.(
+      match.triggerContext,
+      match.outputContext,
+      mcpPreflightReason({
+        server: "tools",
+        kind: "missing_tools",
+        missingTools: ["alpha", "beta"],
+      }),
+    );
+    assert.equal(
+      client.messages[0]?.content,
+      "Não consegui começar: faltam as ferramentas `alpha`, `beta` no servidor de ferramentas `tools`. Ninguém precisa repetir o pedido: avise quem cuida do servidor.",
+    );
   });
 
   it("evaluates only interruption filters for a thread signal", async () => {

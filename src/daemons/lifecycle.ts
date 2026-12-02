@@ -36,6 +36,9 @@ import { executionProviderOptions } from "./unattended-execution.js";
 import type { ExecutionAuthority } from "../execution-authority/index.js";
 import { OutputExecutorRegistry } from "../execution-capabilities/outputs.js";
 import { executionToolPolicy } from "../execution-capabilities/tool-policy.js";
+import { attachDeclaredMcpServers, McpServerPreflightError } from "../mcp/declared-servers.js";
+import { mcpPreflightReason } from "../mcp/schema.js";
+import { loadEnvFiles } from "../workflows/static-request.js";
 import { automationDirectoryForLaunch } from "../automation-sync/files.js";
 import { automationFilesForDelivery } from "../automation-sync/snapshot.js";
 import { hardDeadlinePassed } from "../db/hard-deadline.js";
@@ -53,6 +56,7 @@ import {
   type DaemonAgentStreamEvent,
   type DaemonConnection,
   type DaemonCreateAgentOptions,
+  type McpServerConfig,
   type DaemonEvent,
 } from "./protocol.js";
 import type { JsonValue } from "../config/compiler.js";
@@ -646,6 +650,7 @@ export class DaemonDispatchLifecycle {
     intent: LaunchMachineIntent,
     hubExecutionEnv: HubExecutionEnv,
     automationFiles: readonly { path: string; content: string }[],
+    connection: DaemonConnection,
   ): Promise<DaemonCreateAgentOptions> {
     const provider = this.findProviderForTriggerContext(intent.triggerContext);
     const materialized = await this.materializeLaunch(
@@ -653,13 +658,95 @@ export class DaemonDispatchLifecycle {
       provider,
       hubExecutionEnv.executionId,
     );
-    return buildCreateAgentOptions(
+    const base = await buildCreateAgentOptions(
       materialized.intent,
       hubExecutionEnv,
       this.executionCapabilities,
       materialized.env,
       automationFiles,
     );
+    const declared = materialized.intent.mcpServers;
+    if (declared === undefined || Object.keys(declared).length === 0) return base;
+    const fromFiles = loadEnvFiles(
+      materialized.intent.mcpEnvFiles ?? [],
+      process.env["HOME"] ?? "",
+    );
+    const env = { ...fromFiles, ...materialized.env };
+    try {
+      const attached = await attachDeclaredMcpServers({
+        servers: declared,
+        env,
+        cwd: base.cwd,
+        ...(materialized.intent.deniedTools === undefined
+          ? {}
+          : { deniedTools: materialized.intent.deniedTools }),
+        listTools: (servers, cwd) => this.listDeclaredMcpTools(connection, servers, cwd),
+      });
+      return {
+        ...base,
+        mcpServers: {
+          ...attached.mcpServers,
+          ...base.mcpServers,
+        },
+        toolPolicy: executionToolPolicy({
+          allowOutputs: materialized.intent.allowOutputs,
+          outputContext: materialized.intent.outputContext,
+          ...(materialized.intent.outputSchema === undefined
+            ? {}
+            : { outputSchema: materialized.intent.outputSchema }),
+          loadInstructions: (materialized.intent.instructions?.length ?? 0) > 0,
+          capabilities: this.executionCapabilities,
+          ...(materialized.intent.deniedTools === undefined
+            ? {}
+            : { deniedTools: materialized.intent.deniedTools }),
+          externalTools: attached.tools,
+        }),
+      };
+    } catch (error) {
+      if (!(error instanceof McpServerPreflightError)) throw error;
+      reportFailure(
+        error,
+        { operation: "daemon.mcp.preflight", component: "daemons" },
+        {
+          logger: this.logger,
+          scrubValues: error.scrubValues,
+          diagnostic: {
+            server: error.server,
+            missingTools: [...error.missingTools],
+            detail: error.detail,
+            ...(error.envName === undefined ? {} : { envName: error.envName }),
+          },
+        },
+      );
+      throw new DaemonDispatchFailure(
+        mcpPreflightReason({
+          server: error.server,
+          kind: error.kind,
+          missingTools: error.missingTools,
+          ...(error.envName === undefined ? {} : { name: error.envName }),
+        }),
+        { cause: error },
+      );
+    }
+  }
+
+  private listDeclaredMcpTools(
+    connection: DaemonConnection,
+    servers: Record<string, McpServerConfig>,
+    cwd: string,
+  ): Promise<Record<string, readonly string[]>> {
+    if (connection.mcpPreflightSupported !== true || connection.preflightMcpServers === undefined) {
+      const name = Object.keys(servers)[0] ?? "mcp";
+      throw new McpServerPreflightError(
+        name,
+        "unsupported",
+        [],
+        "daemon cannot list mcp tools",
+        [],
+        undefined,
+      );
+    }
+    return connection.preflightMcpServers(servers, cwd);
   }
 
   private async automationFilesFor(
@@ -1672,6 +1759,7 @@ export class DaemonDispatchLifecycle {
                 input.intent,
                 input.hubExecutionEnv,
                 automationFiles,
+                connection,
               );
             })
             .catch((error: unknown) => {

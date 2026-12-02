@@ -29,6 +29,11 @@ export interface MessageCatalog {
   "failure.idle": (params: MessageParams) => string;
   "failure.machine": (params: MessageParams) => string;
   "failure.unknown": (params: MessageParams) => string;
+  "failure.mcpUnreachable": (params: MessageParams) => string;
+  "failure.mcpMissingTools": (params: MessageParams) => string;
+  "failure.mcpUnsetEnv": (params: MessageParams) => string;
+  "failure.mcpHeader": (params: MessageParams) => string;
+  "failure.mcpUnsupported": (params: MessageParams) => string;
   "outbound.tooLong": (params: MessageParams) => string;
   "outbound.tooManyParagraphs": (params: MessageParams) => string;
   "outbound.narration": (params: MessageParams) => string;
@@ -106,6 +111,16 @@ export const en: MessageCatalog = {
   "failure.machine": () => "I could not start because the machine that runs me is offline.",
   "failure.unknown": () =>
     "I hit a problem and stopped before finishing. Mention me again to retry.",
+  "failure.mcpUnreachable": (params) =>
+    `I could not start: the tool server \`${text(params, "server")}\` did not respond. Nobody needs to repeat the request: tell whoever looks after that server.`,
+  "failure.mcpMissingTools": (params) =>
+    `I could not start: the tool server \`${text(params, "server")}\` is missing the tools ${text(params, "tools")}. Nobody needs to repeat the request: tell whoever looks after that server.`,
+  "failure.mcpUnsetEnv": (params) =>
+    `I could not start: the tool server \`${text(params, "server")}\` needs the environment variable \`${text(params, "name")}\`, and this run does not have it. Nobody needs to repeat the request: tell whoever looks after that server.`,
+  "failure.mcpHeader": (params) =>
+    `I could not start: the tool server \`${text(params, "server")}\` has a value the Hub cannot resolve. Nobody needs to repeat the request: tell whoever looks after that server.`,
+  "failure.mcpUnsupported": (params) =>
+    `I could not start: this machine cannot check the tool server \`${text(params, "server")}\`. Nobody needs to repeat the request: tell whoever looks after that machine.`,
   "outbound.tooLong": (params) =>
     `Your reply is too long (${text(params, "chars")} characters). Rewrite it in English, directly, in at most ${text(params, "max")} characters.`,
   "outbound.tooManyParagraphs": (params) =>
@@ -182,6 +197,16 @@ export const ptBR: MessageCatalog = {
     "Não consegui começar agora porque a máquina que me roda está fora. Avise quem cuida do Hub.",
   "failure.unknown": () =>
     "Tive um problema e parei antes de terminar. Me marque de novo para tentar outra vez.",
+  "failure.mcpUnreachable": (params) =>
+    `Não consegui começar: o servidor de ferramentas \`${text(params, "server")}\` não respondeu. Ninguém precisa repetir o pedido: avise quem cuida do servidor.`,
+  "failure.mcpMissingTools": (params) =>
+    `Não consegui começar: faltam as ferramentas ${text(params, "tools")} no servidor de ferramentas \`${text(params, "server")}\`. Ninguém precisa repetir o pedido: avise quem cuida do servidor.`,
+  "failure.mcpUnsetEnv": (params) =>
+    `Não consegui começar: o servidor de ferramentas \`${text(params, "server")}\` precisa da variável \`${text(params, "name")}\`, e ela não está no ambiente desta execução. Ninguém precisa repetir o pedido: avise quem cuida do servidor.`,
+  "failure.mcpHeader": (params) =>
+    `Não consegui começar: o servidor de ferramentas \`${text(params, "server")}\` tem um valor que o Hub não consegue resolver. Ninguém precisa repetir o pedido: avise quem cuida do servidor.`,
+  "failure.mcpUnsupported": (params) =>
+    `Não consegui começar: esta máquina não confere o servidor de ferramentas \`${text(params, "server")}\`. Ninguém precisa repetir o pedido: avise quem cuida da máquina.`,
   "outbound.tooLong": (params) =>
     `Resposta longa demais (${text(params, "chars")} caracteres). Reescreva em português, direto, com no máximo ${text(params, "max")} caracteres.`,
   "outbound.tooManyParagraphs": (params) =>
@@ -263,6 +288,11 @@ export const MESSAGE_KEYS: readonly MessageKey[] = [
   "failure.idle",
   "failure.machine",
   "failure.unknown",
+  "failure.mcpUnreachable",
+  "failure.mcpMissingTools",
+  "failure.mcpUnsetEnv",
+  "failure.mcpHeader",
+  "failure.mcpUnsupported",
   "outbound.tooLong",
   "outbound.tooManyParagraphs",
   "outbound.narration",
