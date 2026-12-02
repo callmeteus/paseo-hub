@@ -66,6 +66,13 @@ export interface MessageCatalog {
   "trigger.outputs.remove": (params: MessageParams) => string;
   "trigger.groups.label": (params: MessageParams) => string;
   "trigger.groups.description": (params: MessageParams) => string;
+  "trigger.audience.label": (params: MessageParams) => string;
+  "trigger.audience.description": (params: MessageParams) => string;
+  "trigger.audience.everyone": (params: MessageParams) => string;
+  "trigger.audience.specific": (params: MessageParams) => string;
+  "trigger.audience.users": (params: MessageParams) => string;
+  "trigger.audience.usersDescription": (params: MessageParams) => string;
+  "trigger.audience.empty": (params: MessageParams) => string;
   "trigger.connection.optional": (params: MessageParams) => string;
   "trigger.connection.organizationBot": (params: MessageParams) => string;
 }
@@ -137,6 +144,13 @@ export const en: MessageCatalog = {
   "trigger.groups.label": () => "Groups",
   "trigger.groups.description": () =>
     "Comma-separated chat ids. Leave empty to include every group.",
+  "trigger.audience.label": () => "Audience",
+  "trigger.audience.description": () => "Everyone the connection can see, or a named list.",
+  "trigger.audience.everyone": () => "Everyone",
+  "trigger.audience.specific": () => "Specific people",
+  "trigger.audience.users": () => "User IDs",
+  "trigger.audience.usersDescription": () => "Comma-separated provider user IDs.",
+  "trigger.audience.empty": () => "Name at least one user ID, or let everyone trigger it.",
   "trigger.connection.optional": () => "Leave empty to use the organization's bot.",
   "trigger.connection.organizationBot": () => "Organization bot",
 };
@@ -199,6 +213,15 @@ export const ptBR: MessageCatalog = {
   "trigger.groups.label": () => "Grupos",
   "trigger.groups.description": () =>
     "Ids de conversa separados por vírgula. Vazio inclui todos os grupos.",
+  "trigger.audience.label": () => "Público",
+  "trigger.audience.description": () =>
+    "Todo mundo que a conexão enxerga, ou uma lista de pessoas.",
+  "trigger.audience.everyone": () => "Todo mundo",
+  "trigger.audience.specific": () => "Pessoas específicas",
+  "trigger.audience.users": () => "IDs de usuário",
+  "trigger.audience.usersDescription": () => "IDs do provedor, separados por vírgula.",
+  "trigger.audience.empty": () =>
+    "Informe pelo menos um ID de usuário, ou deixe que todo mundo dispare.",
   "trigger.connection.optional": () => "Deixe vazio para usar o bot da organização.",
   "trigger.connection.organizationBot": () => "Bot da organização",
 };
@@ -247,6 +270,13 @@ export const MESSAGE_KEYS: readonly MessageKey[] = [
   "trigger.outputs.remove",
   "trigger.groups.label",
   "trigger.groups.description",
+  "trigger.audience.label",
+  "trigger.audience.description",
+  "trigger.audience.everyone",
+  "trigger.audience.specific",
+  "trigger.audience.users",
+  "trigger.audience.usersDescription",
+  "trigger.audience.empty",
   "trigger.connection.optional",
   "trigger.connection.organizationBot",
 ];

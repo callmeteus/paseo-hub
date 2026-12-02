@@ -1,10 +1,15 @@
-/* oxlint-disable eslint-plugin-react-perf/jsx-no-new-function-as-prop -- event controls bind their own configuration */
+/* oxlint-disable eslint-plugin-react-perf/jsx-no-new-function-as-prop, eslint-plugin-react-perf/jsx-no-jsx-as-prop -- event controls bind their own configuration, and the section mark is that event's glyph */
+import { useState } from "react";
+
 import { CheckboxField } from "../components/app/checkbox-field.js";
+import { Disclosure } from "../components/app/disclosure.js";
 import { FormField } from "../components/app/form-field.js";
 import { CopyButton } from "../components/app/copy-field.js";
 import { SegmentedControl } from "../components/app/segmented-control.js";
+import { ProviderGlyph } from "../connections/provider-glyph.js";
 import { message } from "../i18n/messages.js";
-import { eventDefinition, eventEditsMessage } from "./configuration/events.js";
+import { EventAudienceField } from "./audience-fields.js";
+import { eventDefinition, eventEditsMessage, type EditorEvent } from "./configuration/events.js";
 import { type TriggerFieldErrors, type TriggerFormValue } from "./configuration/editor.js";
 import {
   eventBots,
@@ -41,6 +46,17 @@ export function EventFields({
   onChange: (value: TriggerFormValue) => void;
 }) {
   const events = selectedTriggerEvents(value);
+  if (events.length > 1) {
+    return (
+      <GroupedEventFields
+        events={events}
+        value={value}
+        errors={errors}
+        organizationSlug={organizationSlug}
+        onChange={onChange}
+      />
+    );
+  }
   const slack = events.some((event) => eventDefinition(event).provider === "slack");
   const telegram = events.some((event) => eventDefinition(event).provider === "telegram");
   return (
@@ -295,6 +311,256 @@ function QualifierFields({
           );
         }),
       )}
+    </>
+  );
+}
+
+/**
+ * One section per selected event. A single event stays on the card itself, with no extra section.
+ */
+function GroupedEventFields({
+  events,
+  value,
+  errors,
+  organizationSlug,
+  onChange,
+}: {
+  events: readonly EditorEvent[];
+  value: TriggerFormValue;
+  errors: TriggerFieldErrors;
+  organizationSlug: string;
+  onChange: (value: TriggerFormValue) => void;
+}) {
+  return (
+    <>
+      {events.map((event) => (
+        <EventSection
+          key={event}
+          event={event}
+          value={value}
+          errors={errors}
+          organizationSlug={organizationSlug}
+          onChange={onChange}
+        />
+      ))}
+      {eventDefinition(value.event).provider === "slack" ? (
+        <p className="text-sm text-muted-foreground">Send to Slack is on.</p>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * The filters of one event, under that event's name and mark. Open, so the boundary is visible
+ * while the fields stay where they are typed.
+ */
+function EventSection({
+  event,
+  value,
+  errors,
+  organizationSlug,
+  onChange,
+}: {
+  event: EditorEvent;
+  value: TriggerFormValue;
+  errors: TriggerFieldErrors;
+  organizationSlug: string;
+  onChange: (value: TriggerFormValue) => void;
+}) {
+  const [open, setOpen] = useState(true);
+  const definition = eventDefinition(event);
+  return (
+    <Disclosure
+      id={`trigger-event-${event}`}
+      open={open}
+      onOpenChange={setOpen}
+      media={<ProviderGlyph provider={definition.provider} />}
+      title={definition.label}
+    >
+      <div className="grid gap-4">
+        <EventPlaceField
+          event={event}
+          value={value}
+          organizationSlug={organizationSlug}
+          onChange={onChange}
+        />
+        <EventMessageFlags event={event} value={value} onChange={onChange} />
+        <EventPatternField event={event} value={value} error={errors.regex} onChange={onChange} />
+        <EventQualifierList event={event} value={value} errors={errors} onChange={onChange} />
+        {definition.origin === "provider" ? (
+          <EventAudienceField event={event} form={value} onChange={onChange} />
+        ) : null}
+      </div>
+    </Disclosure>
+  );
+}
+
+/** Channels for Slack, groups for Telegram. Other providers have neither. */
+function EventPlaceField({
+  event,
+  value,
+  organizationSlug,
+  onChange,
+}: {
+  event: EditorEvent;
+  value: TriggerFormValue;
+  organizationSlug: string;
+  onChange: (value: TriggerFormValue) => void;
+}) {
+  const provider = eventDefinition(event).provider;
+  if (provider === "slack") {
+    return (
+      <FormField
+        id={`trigger-channels-${event}`}
+        label="Channels"
+        description="Leave empty to include every channel."
+      >
+        {(control) => (
+          <SlackChannelPicker
+            control={control}
+            organizationSlug={organizationSlug}
+            connection={value.connection}
+            value={eventChannelText(value, event)}
+            onChange={(channels) => onChange(setEventChannels(value, event, channels))}
+          />
+        )}
+      </FormField>
+    );
+  }
+  if (provider === "telegram") {
+    return (
+      <FormField
+        id={`trigger-groups-${event}`}
+        label={message(undefined, "trigger.groups.label")}
+        description={message(undefined, "trigger.groups.description")}
+        kind="text"
+        name={`groups-${event}`}
+        value={eventGroupText(value, event)}
+        onChange={(groups) => onChange(setEventGroups(value, event, groups))}
+      />
+    );
+  }
+  return null;
+}
+
+/** Bot messages, and a Slack direct message. The section heading already names the event. */
+function EventMessageFlags({
+  event,
+  value,
+  onChange,
+}: {
+  event: EditorEvent;
+  value: TriggerFormValue;
+  onChange: (value: TriggerFormValue) => void;
+}) {
+  if (!eventEditsMessage(event)) return null;
+  return (
+    <>
+      <CheckboxField
+        id={`trigger-include-bots-${event}`}
+        label="Include bot messages"
+        description="Run when another app posts."
+        checked={eventBots(value, event)}
+        onChange={(includeBots) => onChange(setEventBots(value, event, includeBots))}
+      />
+      {eventDefinition(event).provider === "slack" ? (
+        <CheckboxField
+          id={`trigger-direct-messages-${event}`}
+          label="Direct messages"
+          description="Also run for a one-to-one direct message."
+          checked={eventDirect(value, event)}
+          onChange={(directMessages) => onChange(setEventDirect(value, event, directMessages))}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/** Every line or any line, then the pattern. A locked pattern stays a note. */
+function EventPatternField({
+  event,
+  value,
+  error,
+  onChange,
+}: {
+  event: EditorEvent;
+  value: TriggerFormValue;
+  error: string | undefined;
+  onChange: (value: TriggerFormValue) => void;
+}) {
+  if (!eventEditsMessage(event)) return null;
+  if (value.patternLocked?.[event] === true) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        {message(undefined, "trigger.pattern.locked")}
+      </p>
+    );
+  }
+  const mode = value.patternMode?.[event] ?? "all";
+  return (
+    <>
+      <SegmentedControl
+        label={message(undefined, "trigger.pattern.label")}
+        value={mode}
+        options={PATTERN_MODES}
+        onChange={(next) =>
+          onChange(setEventPatternMode(value, event, next === "any" ? "any" : "all"))
+        }
+      />
+      <FormField
+        id={`trigger-regex-${event}`}
+        label={message(undefined, "trigger.pattern.label")}
+        description={message(
+          undefined,
+          mode === "any" ? "trigger.pattern.descriptionAny" : "trigger.pattern.descriptionAll",
+        )}
+        kind="multiline"
+        name={`regex-${event}`}
+        value={value.regex?.[event] ?? ""}
+        onChange={(expressions) => onChange(setEventRegex(value, event, expressions))}
+        {...(error === undefined ? {} : { error })}
+      />
+    </>
+  );
+}
+
+/** Qualifiers the event declares. The section heading already names the event. */
+function EventQualifierList({
+  event,
+  value,
+  errors,
+  onChange,
+}: {
+  event: EditorEvent;
+  value: TriggerFormValue;
+  errors: TriggerFieldErrors;
+  onChange: (value: TriggerFormValue) => void;
+}) {
+  const qualifiers = eventDefinition(event).qualifiers;
+  if (qualifiers.length === 0) return null;
+  return (
+    <>
+      {qualifiers.map((qualifier) => {
+        const error = errors[`qualifiers.${qualifier.key}`];
+        const current =
+          event === value.event
+            ? value.qualifiers[qualifier.key]
+            : value.eventQualifiers?.[event]?.[qualifier.key];
+        return (
+          <FormField
+            key={qualifier.key}
+            id={`trigger-qualifier-${event}-${qualifier.key}`}
+            name={qualifier.key}
+            label={qualifier.label}
+            description={qualifier.description}
+            kind="text"
+            value={current ?? ""}
+            onChange={(next) => onChange(setEventQualifier(value, event, qualifier.key, next))}
+            required={qualifier.required}
+            {...(error === undefined ? {} : { error })}
+          />
+        );
+      })}
     </>
   );
 }

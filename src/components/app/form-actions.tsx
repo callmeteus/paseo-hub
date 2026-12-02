@@ -10,21 +10,26 @@ import { cn } from "../../lib/utils.js";
 export function FormActions({
   children,
   pinned = false,
+  docked = false,
 }: {
   children: ReactNode;
   /**
-   * Hold the row against the bottom of a phone screen. For a surface long enough to scroll,
-   * where the row as written sits below the fold and the reader has to scroll past everything
-   * they already decided to reach the way out. From `sm` there is room for it where it belongs.
+   * Hold the row against the bottom of a phone screen, over the scrolling page. From `sm` there
+   * is room for it where it belongs.
    */
   pinned?: boolean;
+  /**
+   * The same phone bar, placed under a scroller by the caller so fields move above it instead
+   * of underneath. From `sm` it is the ordinary row.
+   */
+  docked?: boolean;
 }) {
   return (
     <div
       className={cn(
         "flex flex-col-reverse gap-2 sm:flex-row sm:justify-end",
-        pinned &&
-          "sticky bottom-0 border-t bg-background py-3 sm:static sm:border-0 sm:bg-transparent sm:py-0",
+        (pinned || docked) && "border-t bg-background py-3 sm:border-0 sm:bg-transparent sm:py-0",
+        pinned && "sticky bottom-0 sm:static",
       )}
     >
       {children}
