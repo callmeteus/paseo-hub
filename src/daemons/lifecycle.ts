@@ -30,6 +30,9 @@ import { MAX_EXPLICIT_AGENT_TITLE_CHARS } from "@getpaseo/protocol/agent-title-l
 import { reportFailure } from "../failures/index.js";
 import { projectSlackAgentTimeline } from "../triggers/slack/agent-surface.js";
 import { executionFeatureValues, type TriggerProvider } from "../triggers/index.js";
+import { formatRemaining, message } from "../i18n/messages.js";
+import { runtimeWarningDelayMs } from "../config/runtime-warning.js";
+import { executionProviderOptions } from "./unattended-execution.js";
 import type { ExecutionAuthority } from "../execution-authority/index.js";
 import { OutputExecutorRegistry } from "../execution-capabilities/outputs.js";
 import { executionToolPolicy } from "../execution-capabilities/tool-policy.js";
@@ -160,6 +163,8 @@ export class DaemonDispatchLifecycle {
   private readonly startedExecutions = new Set<string>();
   private readonly pendingStreamHandlersByExecution = new Map<string, Promise<void>>();
   private readonly deadlineTimersByExecution = new Map<string, () => void>();
+  private readonly runtimeWarningTimers = new Map<string, () => void>();
+  private readonly runtimeWarningsSent = new Set<string>();
   private readonly activeExecutionDispatches = new Map<string, Promise<unknown>>();
   private readonly reconcilingHubActions = new Map<string, Promise<void>>();
   private readonly daemonRecoveries = new Set<Promise<void>>();
@@ -224,6 +229,8 @@ export class DaemonDispatchLifecycle {
     this.executionSubscriptions.clear();
     for (const clear of this.deadlineTimersByExecution.values()) clear();
     this.deadlineTimersByExecution.clear();
+    for (const clear of this.runtimeWarningTimers.values()) clear();
+    this.runtimeWarningTimers.clear();
     this.startedExecutions.clear();
     await Promise.allSettled([
       ...this.daemonRecoveries,
@@ -1772,6 +1779,7 @@ export class DaemonDispatchLifecycle {
       });
     }, delayMs);
     this.deadlineTimersByExecution.set(execution.id, clear);
+    this.armRuntimeWarning(execution);
   }
 
   private async armLiveExecutionDeadline(executionId: string): Promise<boolean> {
@@ -1794,6 +1802,7 @@ export class DaemonDispatchLifecycle {
   }
 
   private clearExecutionDeadline(executionId: string): void {
+    this.clearRuntimeWarning(executionId);
     const clear = this.deadlineTimersByExecution.get(executionId);
     if (clear !== undefined) {
       clear();
@@ -1801,9 +1810,69 @@ export class DaemonDispatchLifecycle {
     }
   }
 
+  private clearRuntimeWarning(executionId: string): void {
+    const clear = this.runtimeWarningTimers.get(executionId);
+    if (clear !== undefined) {
+      clear();
+      this.runtimeWarningTimers.delete(executionId);
+    }
+  }
+
+  /**
+   * Schedules one steer before the hard deadline.
+   *
+   * The deadline timer is registered first, so a tick that reaches both runs
+   * the deadline and cancels this warning.
+   */
+  private armRuntimeWarning(execution: AgentExecutionRecord): void {
+    if (this.runtimeWarningsSent.has(execution.id)) return;
+    if (isTerminalExecutionStatus(execution.status)) return;
+    if (execution.deadlineAt === null) return;
+    const delayMs = runtimeWarningDelayMs({
+      now: this.now(),
+      startedAt: execution.startedAt.getTime(),
+      deadlineAt: execution.deadlineAt.getTime(),
+      warning: execution.launchIntent?.runtimeWarning,
+    });
+    if (delayMs === undefined) return;
+    const executionId = execution.id;
+    const clear = this.scheduleDeadline(async () => {
+      this.runtimeWarningTimers.delete(executionId);
+      await this.deliverRuntimeWarning(executionId);
+    }, delayMs);
+    this.runtimeWarningTimers.set(executionId, clear);
+  }
+
+  private async deliverRuntimeWarning(executionId: string): Promise<void> {
+    if (this.runtimeWarningsSent.has(executionId)) return;
+    const execution = await this.options.database.findAgentExecutionById(executionId);
+    if (execution === undefined || isTerminalExecutionStatus(execution.status)) return;
+    if (execution.deadlineAt === null || execution.daemonId === null) return;
+    if (execution.daemonAgentId === null) return;
+    const remainingMs = execution.deadlineAt.getTime() - this.now();
+    if (remainingMs <= 0) return;
+    const connection = this.options.connectionForDaemon(execution.daemonId);
+    if (connection === undefined) return;
+    const locale = execution.launchIntent?.locale;
+    this.runtimeWarningsSent.add(executionId);
+    try {
+      await connection.agents.send(
+        execution.daemonAgentId,
+        randomUUID(),
+        message(locale, "agent.deadline.warning", {
+          remaining: formatRemaining(locale, remainingMs),
+        }),
+      );
+    } catch (error) {
+      this.runtimeWarningsSent.delete(executionId);
+      throw error;
+    }
+  }
+
   private releaseExecutionResources(executionId: string): void {
     this.executionSubscriptions.get(executionId)?.();
     this.executionSubscriptions.delete(executionId);
+    this.runtimeWarningsSent.delete(executionId);
   }
 
   /**
@@ -1910,6 +1979,7 @@ export class DaemonDispatchLifecycle {
       });
     }, 1_000);
     this.deadlineTimersByExecution.set(executionId, clear);
+    this.armRuntimeWarning(execution);
   }
 
   private async expireExecutionIfDeadlineElapsed(
@@ -2127,6 +2197,18 @@ function isDurablePrelaunchFailure(error: unknown): error is DaemonDispatchFailu
   return error instanceof DaemonDispatchFailure && error.reason === "daemon_not_registered";
 }
 
+function providerOptionsFor(
+  intent: LaunchMachineIntent,
+): { providerOptions: Record<string, JsonValue> } | Record<string, never> {
+  const providerOptions = executionProviderOptions({
+    provider: intent.agent.provider,
+    options: intent.agent.options,
+    deniedTools: intent.deniedTools,
+    allowQuestions: intent.allowQuestions,
+  });
+  return providerOptions === undefined ? {} : { providerOptions };
+}
+
 async function buildCreateAgentOptions(
   intent: LaunchMachineIntent,
   hubExecutionEnv: {
@@ -2149,16 +2231,7 @@ async function buildCreateAgentOptions(
     ...(intent.agent.thinkingOptionId === undefined
       ? {}
       : { thinkingOptionId: intent.agent.thinkingOptionId }),
-    ...(intent.agent.options === undefined && intent.deniedTools === undefined
-      ? {}
-      : {
-          providerOptions: {
-            ...structuredClone(intent.agent.options ?? {}),
-            ...(intent.deniedTools === undefined
-              ? {}
-              : { disallowedTools: [...intent.deniedTools] }),
-          },
-        }),
+    ...providerOptionsFor(intent),
     cwd: intent.environment.cwd,
     env: buildAgentEnv(intent, materializedEnv),
     mcpServers: {
@@ -2173,7 +2246,7 @@ async function buildCreateAgentOptions(
       ...(intent.deniedTools === undefined ? {} : { deniedTools: intent.deniedTools }),
     }),
     // Nobody is at the keyboard. Auto-accept approves the ACP prompt once.
-    // A question with several answers still waits.
+    // Interactive questions are denied unless the trigger allows them.
     // Cursor Fast stays off unless the workflow sets features.fast.
     featureValues: executionFeatureValues(intent.agent),
     ...(intent.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: intent.idleTimeoutMs }),

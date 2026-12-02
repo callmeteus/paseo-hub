@@ -29,6 +29,7 @@ import {
   type JsonPrimitive,
   type JsonValue,
 } from "../config/compiler.js";
+import type { RuntimeWarning } from "../config/runtime-warning.js";
 import { triggerDocumentName, type CompiledProjectConfiguration } from "../configuration/store.js";
 import { logger as defaultLogger } from "../logger.js";
 import { reportFailure } from "../failures/index.js";
@@ -1242,6 +1243,23 @@ function deniedToolsInput(trigger: { deniedTools?: readonly string[] | undefined
   return trigger.deniedTools === undefined ? {} : { deniedTools: trigger.deniedTools };
 }
 
+function unattendedLaunchInput(
+  step: Pick<CompiledStep, "allowQuestions" | "runtimeWarning">,
+  locale: string | undefined,
+): { allowQuestions?: true; runtimeWarning?: RuntimeWarning; locale?: string } {
+  return {
+    ...(step.allowQuestions === true ? { allowQuestions: true } : {}),
+    ...(step.runtimeWarning === undefined ? {} : { runtimeWarning: step.runtimeWarning }),
+    ...(locale === undefined ? {} : { locale }),
+  };
+}
+
+function interactiveQuestionPolicy(
+  step: Pick<CompiledStep, "allowQuestions">,
+): "allowed" | "denied" {
+  return step.allowQuestions === true ? "allowed" : "denied";
+}
+
 function replyGuardInput(trigger: { replyGuard?: { matchesRegex: string } | undefined }): {
   replyGuard?: { matchesRegex: string };
 } {
@@ -1313,6 +1331,7 @@ async function buildStepIntent(
       allowOutputs: slackReactGrant(step.allowOutputs, run.outputContext),
       ...deniedToolsInput(trigger),
       ...replyGuardInput(trigger),
+      ...unattendedLaunchInput(step, trigger.locale),
       timeoutMs: step.maxRuntimeMs,
       idleTimeoutMs: step.idleTimeoutMs,
       ...(step.startupTimeoutMs === undefined ? {} : { startupTimeoutMs: step.startupTimeoutMs }),
@@ -1344,6 +1363,7 @@ async function buildStepIntent(
               ...(step.background ? { background: true } : {}),
               env: step.env ?? {},
               github: step.github ?? null,
+              interactiveQuestions: interactiveQuestionPolicy(step),
             },
           },
         }),

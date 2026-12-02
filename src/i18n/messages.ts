@@ -75,6 +75,16 @@ export interface MessageCatalog {
   "trigger.audience.empty": (params: MessageParams) => string;
   "trigger.connection.optional": (params: MessageParams) => string;
   "trigger.connection.organizationBot": (params: MessageParams) => string;
+  /** Agent-facing note: nobody is watching this chat, so a question tool cannot be answered. */
+  "agent.question.unattended": (params: MessageParams) => string;
+  /** Agent-facing note: the next message in a continued conversation resumes this agent. */
+  "agent.question.resumes": (params: MessageParams) => string;
+  /** A whole number of seconds, already chosen by the caller. */
+  "duration.seconds": (params: MessageParams) => string;
+  /** A whole number of minutes, already chosen by the caller. */
+  "duration.minutes": (params: MessageParams) => string;
+  /** Agent-facing steer sent once before the hard deadline. `remaining` is already formatted. */
+  "agent.deadline.warning": (params: MessageParams) => string;
 }
 
 export type MessageKey = keyof MessageCatalog;
@@ -153,6 +163,14 @@ export const en: MessageCatalog = {
   "trigger.audience.empty": () => "Name at least one user ID, or let everyone trigger it.",
   "trigger.connection.optional": () => "Leave empty to use the organization's bot.",
   "trigger.connection.organizationBot": () => "Organization bot",
+  "agent.question.unattended": () =>
+    "Nobody is watching this agent's chat, so the interactive question tool is unavailable. If you need a decision or a clarification, send it with the Hub reply tool in the conversation that started this run, then end your turn and wait.",
+  "agent.question.resumes": () =>
+    "When this trigger continues the conversation, the next message there resumes this same agent.",
+  "duration.seconds": (params) => counted(params, "second", "seconds"),
+  "duration.minutes": (params) => counted(params, "minute", "minutes"),
+  "agent.deadline.warning": (params) =>
+    `Time left: ${text(params, "remaining")}. Deliver what you already have before this run is stopped: open a draft pull request, or reply with the current state and the path of the work, then end your turn.`,
 };
 
 export const ptBR: MessageCatalog = {
@@ -224,6 +242,14 @@ export const ptBR: MessageCatalog = {
     "Informe pelo menos um ID de usuário, ou deixe que todo mundo dispare.",
   "trigger.connection.optional": () => "Deixe vazio para usar o bot da organização.",
   "trigger.connection.organizationBot": () => "Bot da organização",
+  "agent.question.unattended": () =>
+    "Ninguém está olhando o chat deste agente, então a ferramenta de pergunta interativa não está disponível. Se precisar de uma decisão ou de um esclarecimento, envie com a ferramenta de resposta do Hub na conversa que originou esta execução, termine o turno e espere.",
+  "agent.question.resumes": () =>
+    "Quando este gatilho continua a conversa, a próxima mensagem de lá retoma este mesmo agente.",
+  "duration.seconds": (params) => counted(params, "segundo", "segundos"),
+  "duration.minutes": (params) => counted(params, "minuto", "minutos"),
+  "agent.deadline.warning": (params) =>
+    `Tempo restante: ${text(params, "remaining")}. Entregue o que já tiver antes desta execução ser encerrada: abra um pull request em rascunho ou responda com o estado e o caminho do trabalho, e termine o turno.`,
 };
 
 export const catalogs: Readonly<Record<Locale, MessageCatalog>> = {
@@ -279,6 +305,11 @@ export const MESSAGE_KEYS: readonly MessageKey[] = [
   "trigger.audience.empty",
   "trigger.connection.optional",
   "trigger.connection.organizationBot",
+  "agent.question.unattended",
+  "agent.question.resumes",
+  "duration.seconds",
+  "duration.minutes",
+  "agent.deadline.warning",
 ];
 
 /**
@@ -323,6 +354,21 @@ export function message(
 }
 
 /**
+ * How long the agent still has, in a sentence a person could read.
+ *
+ * Under a minute the value is seconds. From a minute up it is whole minutes.
+ *
+ * @param locale - Locale of the trigger, or undefined for English
+ * @param ms - Milliseconds remaining, zero or more
+ * @returns The formatted remainder
+ */
+export function formatRemaining(locale: string | undefined, ms: number): string {
+  const seconds = Math.max(1, Math.round(ms / 1000));
+  if (seconds < 60) return message(locale, "duration.seconds", { count: seconds });
+  return message(locale, "duration.minutes", { count: Math.max(1, Math.round(seconds / 60)) });
+}
+
+/**
  * A required interpolation value, written as text.
  *
  * A missing value is a programming error in the call site, so it throws instead of
@@ -332,4 +378,9 @@ function text(params: MessageParams, name: string): string {
   const found = params[name];
   if (found === undefined) throw new Error(`message parameter is missing: ${name}`);
   return String(found);
+}
+
+function counted(params: MessageParams, singular: string, plural: string): string {
+  const count = Number(text(params, "count"));
+  return `${String(count)} ${count === 1 ? singular : plural}`;
 }

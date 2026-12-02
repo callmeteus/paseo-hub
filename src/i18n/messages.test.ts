@@ -7,6 +7,7 @@ import {
   catalogs,
   localeOf,
   localeFromLanguageCode,
+  formatRemaining,
   message,
   SUPPORTED_LOCALES,
 } from "./messages.js";
@@ -86,12 +87,27 @@ describe("message catalog", () => {
       id: "x",
       user: "x",
       choice: "x",
+      count: 1,
+      remaining: "1 minute",
     };
     for (const locale of SUPPORTED_LOCALES) {
       const catalog = catalogs[locale];
       const text = MESSAGE_KEYS.map((key) => catalog[key](params)).join(" ");
       assert.equal(text.includes("Gio"), false, locale);
     }
+  });
+
+  it("formats the time an agent has left", () => {
+    assert.equal(formatRemaining("en", 1_000), "1 second");
+    assert.equal(formatRemaining("en", 2_000), "2 seconds");
+    assert.equal(formatRemaining("en", 60_000), "1 minute");
+    assert.equal(formatRemaining("en", 120_000), "2 minutes");
+    assert.equal(formatRemaining("pt-BR", 1_000), "1 segundo");
+    assert.equal(formatRemaining("pt-BR", 120_000), "2 minutos");
+    assert.notEqual(
+      message("en", "agent.deadline.warning", { remaining: "1 minute" }),
+      message("pt-BR", "agent.deadline.warning", { remaining: "1 minuto" }),
+    );
   });
 
   it("accepts the shipped locales and refuses the rest with a clear error", () => {

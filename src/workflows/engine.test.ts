@@ -104,6 +104,7 @@ describe("durable multi-step workflow engine", () => {
           ...(intent.background ? { background: true } : {}),
           env: {},
           github: null,
+          interactiveQuestions: "denied",
         });
         assert.equal(
           intent.title,

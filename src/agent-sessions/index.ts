@@ -7,6 +7,7 @@ import {
 } from "../dispatcher/launch-machine-intent.js";
 import type { DaemonCreateAgentOptions } from "../daemons/protocol.js";
 import type { AgentConnection, AgentEvent, AgentSnapshot } from "../daemons/agents/index.js";
+import { promptDeliveredToAgent } from "../daemons/unattended-execution.js";
 import {
   executionToolDefinitions,
   type OutputExecutorRegistry,
@@ -415,9 +416,16 @@ export class AgentSessions {
       await input.connection.send(
         agentId,
         input.executionId,
-        input.intent.continuation === undefined
-          ? input.intent.prompt
-          : `Hub execution: ${input.executionId}\nUse this executionId for Hub tool calls for this request.\n\n${input.intent.prompt}`,
+        promptDeliveredToAgent({
+          prompt: input.intent.prompt,
+          executionId: input.executionId,
+          hasContinuation: input.intent.continuation !== undefined,
+          continuationKey: input.intent.continuation?.key,
+          locale: input.intent.locale,
+          provider: input.intent.agent.provider,
+          providerOptions: input.intent.agent.options,
+          allowQuestions: input.intent.allowQuestions,
+        }),
         startupTimeoutMs,
       );
       return unsubscribe;

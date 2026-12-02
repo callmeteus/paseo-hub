@@ -40,6 +40,12 @@ import {
 import { GuardrailsSchema, type Guardrail } from "../workflows/guardrails.js";
 import { SlackAgentBlockSchema, type SlackAgentBlock } from "../triggers/slack/agent-block.js";
 import { LocaleSchema, type Locale } from "../i18n/messages.js";
+import {
+  CompiledRuntimeWarningSchema,
+  parseRuntimeWarning,
+  RuntimeWarningStringSchema,
+  type RuntimeWarning,
+} from "./runtime-warning.js";
 
 const IDENTIFIER = /^[a-z][a-z0-9_-]*$/u;
 const EVENT_NAME = /^[a-z][a-z0-9_-]*\.[a-z][a-z0-9_-]*$/u;
@@ -270,6 +276,10 @@ const AgentStepSchema = z
     slack_agent: SlackAgentBlockSchema.optional(),
     auto_archive: z.boolean().optional(),
     background: z.boolean().optional(),
+    /** When true, the provider's interactive question tool stays available. */
+    allow_questions: z.boolean().optional(),
+    /** Duration (`10m`) or percentage (`10%`) before the hard deadline. Absent means 10%. */
+    runtime_warning: RuntimeWarningStringSchema.optional(),
   })
   .strict();
 
@@ -445,6 +455,10 @@ export interface CompiledStep {
   slackAgent?: SlackAgentBlock | undefined;
   autoArchive: boolean;
   background: boolean;
+  /** When true, this step keeps the provider's interactive question tool. */
+  allowQuestions?: boolean | undefined;
+  /** Lead before the hard deadline. Absent means 10% of this step's max runtime. */
+  runtimeWarning?: RuntimeWarning | undefined;
   /** Set when this step pauses the run instead of launching its agent. */
   waitMs?: number | undefined;
   /** Dotenv files named by the workflow. The values stay out of the step output. */
@@ -672,6 +686,8 @@ const CompiledStepSchema: z.ZodType<CompiledStep> = z
     slackAgent: SlackAgentBlockSchema.optional(),
     autoArchive: z.boolean(),
     background: z.boolean().default(false),
+    allowQuestions: z.literal(true).optional(),
+    runtimeWarning: CompiledRuntimeWarningSchema.optional(),
     waitMs: z.number().int().positive().max(MAX_DURATION_MS).optional(),
     envFiles: z.array(z.string().min(1)).min(1).optional(),
     http: z
@@ -1063,6 +1079,29 @@ function compileStep(
     ),
     autoArchive: step.auto_archive ?? false,
     background: step.background ?? false,
+    ...compiledQuestionPolicy(step),
+  };
+}
+
+function compiledQuestionPolicy(step: AuthoredStep): {
+  allowQuestions?: true;
+  runtimeWarning?: RuntimeWarning;
+} {
+  if (!("allow_questions" in step) && !("runtime_warning" in step)) return {};
+  const runtimeWarning =
+    "runtime_warning" in step && step.runtime_warning !== undefined
+      ? parseRuntimeWarning(step.runtime_warning)
+      : undefined;
+  if (
+    "runtime_warning" in step &&
+    step.runtime_warning !== undefined &&
+    runtimeWarning === undefined
+  ) {
+    throw new Error(`step ${step.id} runtime_warning is invalid`);
+  }
+  return {
+    ...("allow_questions" in step && step.allow_questions === true ? { allowQuestions: true } : {}),
+    ...(runtimeWarning === undefined ? {} : { runtimeWarning }),
   };
 }
 

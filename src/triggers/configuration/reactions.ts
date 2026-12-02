@@ -131,6 +131,10 @@ function agentStep(
     ...(condition === undefined ? {} : { if: condition }),
     ...(reaction.output === undefined ? {} : { output: reaction.output }),
     ...(reaction.slack_agent === undefined ? {} : { slack_agent: reaction.slack_agent }),
+    ...(reaction.allow_questions === true ? { allow_questions: true } : {}),
+    ...(reaction.runtime_warning === undefined
+      ? {}
+      : { runtime_warning: reaction.runtime_warning }),
     ...(allowOutputs === undefined ? {} : { allow_outputs: allowOutputs }),
     auto_archive: reaction.auto_archive,
     background: reaction.background,

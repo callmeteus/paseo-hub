@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, it } from "vitest
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { createPostgresQueryRuntime } from "./db/test-utils/runtime.js";
 import { HubHarness } from "./daemons/test-utils/hub-harness.js";
+import { promptDeliveredToAgent } from "./daemons/unattended-execution.js";
 import { createDatabase, testDatabaseLocks, testDatabaseRuntime } from "./db/test-utils/runtime.js";
 import { createAuthServer } from "./auth/server.js";
 import { composeEntitlements, type ComposedEntitlements } from "./auth/entitlements.js";
@@ -32,7 +33,7 @@ describe("production Hub runtime", () => {
     const execution = await hub.waitForPendingExecution();
     await hub.waitForRecoveredExecution(execution.id);
     const launch = await hub.waitForCreatedAgentLaunch();
-    assert.equal(launch.prompt, "Deploy the requested service");
+    assert.equal(launch.prompt, promptDeliveredToAgent({ prompt: "Deploy the requested service" }));
   });
 });
 

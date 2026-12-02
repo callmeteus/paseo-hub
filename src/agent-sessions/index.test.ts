@@ -6,6 +6,7 @@ import { OutputExecutorRegistry, replyOutputTool } from "../execution-capabiliti
 import { createExecutionCapabilityServer } from "../execution-capabilities/server.js";
 import type { AgentConnection, AgentSnapshot } from "../daemons/agents/index.js";
 import type { LaunchMachineIntent } from "../dispatcher/launch-machine-intent.js";
+import { promptDeliveredToAgent } from "../daemons/unattended-execution.js";
 import type { DaemonCreateAgentOptions } from "../daemons/protocol.js";
 
 class TestAgents implements AgentConnection {
@@ -424,8 +425,8 @@ test("ordinary launches use agent sessions and preserve long prompts without ena
   expect(b.agentId).not.toBe(a.agentId);
   expect(f.connection.creates).toHaveLength(2);
   expect(f.connection.deliveries).toEqual([
-    { agentId: a.agentId, text: prompt },
-    { agentId: b.agentId, text: prompt },
+    { agentId: a.agentId, text: promptDeliveredToAgent({ prompt, provider: "codex" }) },
+    { agentId: b.agentId, text: promptDeliveredToAgent({ prompt, provider: "codex" }) },
   ]);
 });
 

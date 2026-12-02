@@ -814,6 +814,9 @@ export class HubHarness {
   createdAgent() {
     return this.requireDaemon().createdAgent();
   }
+  sentAgentTexts(): readonly string[] {
+    return this.requireDaemon().sentTexts();
+  }
   createdAgentLaunch() {
     const agent = this.createdAgent();
     const mcpServers = structuredClone(agent["mcpServers"]);
@@ -2203,6 +2206,7 @@ class TestDaemon {
   private socket: WebSocket | undefined;
   private permissions: string[] = [];
   private readonly agents = new Map<string, Record<string, unknown>>();
+  private readonly deliveredTexts: string[] = [];
   private createRequests = 0;
   private includeBackground = false;
   private readonly controls: HubExecutionControlAction[] = [];
@@ -2470,6 +2474,9 @@ class TestDaemon {
   deliveredPromptCount(): number {
     return [...this.agents.values()].filter((agent) => typeof agent["prompt"] === "string").length;
   }
+  sentTexts(): readonly string[] {
+    return this.deliveredTexts;
+  }
   createdAgentRequestCount(): number {
     return this.createRequests;
   }
@@ -2693,6 +2700,7 @@ class TestDaemon {
     if (request.type === "send_agent_message_request") {
       const agent = this.agents.get(request.agentId);
       if (!agent) throw new Error("Unknown agent");
+      this.deliveredTexts.push(request.text);
       agent["prompt"] = request.text;
       this.send({
         type: "send_agent_message_response",

@@ -7,6 +7,7 @@ import { SlackMessageRegexSchema, SlackMessageTextSchema } from "../slack/text-f
 import { GuardrailsSchema } from "../../workflows/guardrails.js";
 import { eventsAllowSlackAgent, SlackAgentBlockSchema } from "../slack/agent-block.js";
 import { LocaleSchema } from "../../i18n/messages.js";
+import { RuntimeWarningStringSchema } from "../../config/runtime-warning.js";
 
 type JsonPrimitive = string | number | boolean | null;
 type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
@@ -235,6 +236,16 @@ const AgentReactionFields = {
   outputs: z.record(z.string().regex(EVENT_NAME), TriggerOutputSchema).optional(),
   /** Tool names the Hub must not grant to this run. */
   denied_tools: z.array(z.string().min(1)).optional(),
+  /**
+   * When true, the provider's interactive question tool stays available.
+   * Absent denies it: nobody is watching the agent chat.
+   */
+  allow_questions: z.boolean().optional(),
+  /**
+   * When to tell the agent to deliver before the hard deadline.
+   * A duration (`10m`) or a percentage of max runtime (`10%`). Absent means 10%.
+   */
+  runtime_warning: RuntimeWarningStringSchema.optional(),
   /** A regex over newer thread messages that stops a reply before it is sent. */
   reply_guard: z
     .object({ matches_regex: z.string().min(1) })

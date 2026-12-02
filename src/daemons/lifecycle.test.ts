@@ -1,4 +1,5 @@
 import type { LaunchMachineIntent } from "../dispatcher/launch-machine-intent.js";
+import { promptDeliveredToAgent } from "./unattended-execution.js";
 import { DaemonResponseLostError } from "./protocol.js";
 import type { AgentConnection } from "./agents/index.js";
 import assert from "node:assert/strict";
@@ -179,7 +180,10 @@ describe("durable Hub action acknowledgement state", () => {
         await Promise.all([original, replacement]);
         assert.equal(currentSends, 1);
         assert.equal(creates, 1);
-        assert.deepEqual([...deliveries], [[EXECUTION_ID, intent.prompt]]);
+        assert.deepEqual(
+          [...deliveries],
+          [[EXECUTION_ID, promptDeliveredToAgent({ prompt: intent.prompt, provider: "codex" })]],
+        );
         assert.equal((await database.findAgentExecutionById(EXECUTION_ID))?.status, "running");
         assert.equal(lifecycle.activeExecutionObservationCount(), 1);
         assert.equal(subscriptions, 1);

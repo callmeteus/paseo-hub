@@ -647,6 +647,8 @@ const LEGACY_RUN_KEYS = [
   "title",
   "auto_archive",
   "background",
+  "allow_questions",
+  "runtime_warning",
 ] as const;
 
 function writeReactionFlow(document: Document, value: TriggerFormValue): void {
