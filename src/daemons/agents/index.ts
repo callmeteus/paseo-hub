@@ -4,8 +4,12 @@ import {
   HubExecutionAgentStreamEventSchema,
   HubExecutionAgentSnapshotSchema,
 } from "../../hub/protocol.js";
-import type { DaemonCreateAgentOptions, DaemonAgentStreamEvent } from "../protocol.js";
-import { DaemonResponseLostError } from "../protocol.js";
+import type {
+  DaemonCreateAgentOptions,
+  DaemonAgentStreamEvent,
+  McpServerConfig,
+} from "../protocol.js";
+import { DaemonResponseLostError, McpDaemonListError } from "../protocol.js";
 
 const SnapshotSchema = z.object({
   id: z.string(),
@@ -40,6 +44,10 @@ const EnvelopeSchema = z.object({
 const ResultSchema = z
   .object({ error: z.string().nullable().optional(), accepted: z.boolean().optional() })
   .passthrough();
+const HubMcpPreflightResultSchema = z.union([
+  z.object({ ok: z.literal(true), tools: z.record(z.string(), z.array(z.string())) }),
+  z.object({ ok: z.literal(false), server: z.string(), detail: z.string() }),
+]);
 
 export class DaemonAgentError extends Error {}
 
@@ -110,6 +118,19 @@ export class DaemonAgents implements AgentConnection {
     this.listeners.clear();
   }
 
+  /**
+   * Asks the daemon to start each server and list its tools. The model is not called.
+   * A server that fails throws {@link McpDaemonListError} with the scrubbed cause.
+   */
+  async preflightMcpServers(
+    servers: Record<string, McpServerConfig>,
+    cwd: string,
+  ): Promise<Record<string, readonly string[]>> {
+    const response = await this.request({ type: "hub.mcp.preflight.request", cwd, servers });
+    const parsed = HubMcpPreflightResultSchema.parse(response);
+    if (!parsed.ok) throw new McpDaemonListError(parsed.server, parsed.detail);
+    return parsed.tools;
+  }
   async create(
     key: string,
     options: DaemonCreateAgentOptions,

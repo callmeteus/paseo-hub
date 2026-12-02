@@ -1,4 +1,6 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { Server as McpServer } from "@modelcontextprotocol/sdk/server/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { Server } from "node:http";
@@ -84,6 +86,53 @@ async function handle(
     await closeMcp();
     throw error;
   }
+}
+
+/**
+ * Lists tools on a streamable HTTP MCP server. Test doubles use this to stand
+ * in for the daemon's preflight. Production preflight runs on the daemon.
+ */
+export async function listStreamableHttpTools(input: {
+  url: string;
+  headers?: Record<string, string>;
+  timeoutMs?: number;
+}): Promise<string[]> {
+  const timeoutMs = input.timeoutMs ?? 10_000;
+  const client = new Client({ name: "paseo-hub-test", version: "1.0.0" });
+  const transport = new StreamableHTTPClientTransport(new URL(input.url), {
+    requestInit: {
+      ...(input.headers === undefined ? {} : { headers: input.headers }),
+      signal: AbortSignal.timeout(timeoutMs),
+    },
+  });
+  const listed = withTimeout(
+    (async () => {
+      // The SDK's getter is typed `string | undefined` while its Transport interface uses an
+      // exact-optional `sessionId?: string`; the runtime class is the SDK's official transport.
+      // @ts-expect-error upstream SDK exactOptionalPropertyTypes mismatch
+      await client.connect(transport);
+      const result = await client.listTools();
+      return result.tools.map((tool) => tool.name);
+    })(),
+    timeoutMs,
+  );
+  try {
+    return await listed;
+  } finally {
+    await client.close().catch(() => undefined);
+  }
+}
+
+function withTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const guarded = work.catch((error: unknown) => Promise.reject(error));
+  void guarded.catch(() => undefined);
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error("timed out")), timeoutMs);
+  });
+  return Promise.race([guarded, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
 }
 
 function listen(server: Server): Promise<void> {

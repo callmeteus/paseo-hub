@@ -1,7 +1,11 @@
 import { z } from "zod";
 import { expect, test, vi } from "vitest";
 import { DaemonAgents, type AgentEvent } from "./index.js";
-import { DaemonResponseLostError, type DaemonCreateAgentOptions } from "../protocol.js";
+import {
+  DaemonResponseLostError,
+  McpDaemonListError,
+  type DaemonCreateAgentOptions,
+} from "../protocol.js";
 
 const prompt = "Full request context. ".repeat(1_000) + "End.";
 const options: DaemonCreateAgentOptions = {
@@ -353,4 +357,43 @@ test.each([
   expect(events).toMatchObject([{ type: "agent_update", agent: { status: "idle" } }]);
   unwatch();
   agents.close();
+});
+
+test("preflight asks the daemon to list tools and reports a scrubbed failure", async () => {
+  const requests: Record<string, unknown>[] = [];
+  const agents = new DaemonAgents((frame) => {
+    const { message } = z
+      .object({ message: z.record(z.string(), z.unknown()) })
+      .parse(JSON.parse(frame));
+    requests.push(message);
+    const failed = message["cwd"] === "/missing";
+    agents.receive({
+      type: "session",
+      message: {
+        type: "status",
+        payload: {
+          requestId: message["requestId"],
+          status: "hub_mcp_preflight",
+          ...(failed
+            ? { ok: false, server: "local", detail: "process exited" }
+            : { ok: true, tools: { local: ["alpha"] } }),
+        },
+      },
+    });
+  });
+  enable(agents);
+  const servers = {
+    local: { type: "stdio" as const, command: "node", args: ["server.js"], cwd: "/opt/tools" },
+  };
+  await expect(agents.preflightMcpServers(servers, "/repo")).resolves.toEqual({
+    local: ["alpha"],
+  });
+  expect(requests[0]).toMatchObject({
+    type: "hub.mcp.preflight.request",
+    cwd: "/repo",
+    servers,
+  });
+  await expect(agents.preflightMcpServers(servers, "/missing")).rejects.toEqual(
+    expect.any(McpDaemonListError),
+  );
 });

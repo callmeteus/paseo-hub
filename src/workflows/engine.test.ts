@@ -1105,6 +1105,13 @@ describe("durable multi-step workflow engine", () => {
         headers: { Authorization: "Bearer ${{ env.TOOL_TOKEN }}" },
         requiredTools: ["alpha"],
       },
+      local: {
+        command: "node",
+        args: ["/opt/tools/index.js"],
+        env: { TOOL_TOKEN: "${{ env.TOOL_TOKEN }}" },
+        cwd: "/opt/tools",
+        requiredTools: ["alpha"],
+      },
     });
     assert.deepEqual(intent.mcpEnvFiles, ["~/.tools.env"]);
     assert.deepEqual(intent.deniedTools, ["gamma", "beta"]);
@@ -2603,6 +2610,13 @@ function mcpServerConfiguration(): Record<string, unknown> {
               tools: {
                 url: "https://tools.example/mcp",
                 headers: { Authorization: "Bearer ${{ env.TOOL_TOKEN }}" },
+                required_tools: ["alpha"],
+              },
+              local: {
+                command: "node",
+                args: ["/opt/tools/index.js"],
+                env: { TOOL_TOKEN: "${{ env.TOOL_TOKEN }}" },
+                cwd: "/opt/tools",
                 required_tools: ["alpha"],
               },
             },

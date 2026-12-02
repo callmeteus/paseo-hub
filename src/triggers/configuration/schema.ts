@@ -238,9 +238,9 @@ const AgentReactionFields = {
   /** Tool names the Hub must not grant to this run. */
   denied_tools: z.array(z.string().min(1)).optional(),
   /**
-   * Streamable HTTP MCP servers attached beside the Hub server.
-   * `hub` is reserved. Header values may use `${{ env.NAME }}` or `${var:NAME}`.
-   * See docs/trigger-mcp-servers.md.
+   * MCP servers attached beside the Hub server. Each entry is a streamable HTTP
+   * URL or a command the daemon starts. `hub` is reserved. Header and env values
+   * may use `${{ env.NAME }}` or `${var:NAME}`. See docs/trigger-mcp-servers.md.
    */
   mcp_servers: DeclaredMcpServersSchema.optional(),
   /**

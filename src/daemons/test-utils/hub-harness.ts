@@ -116,7 +116,13 @@ const ExecutionSessionRequestSchema = z.object({
         .object({
           provider: z.string(),
           cwd: z.string(),
-          mcpServers: z.record(z.string(), z.object({ url: z.string() }).passthrough()),
+          mcpServers: z.record(
+            z.string(),
+            z.union([
+              z.object({ url: z.string() }).passthrough(),
+              z.object({ type: z.literal("stdio"), command: z.string() }).passthrough(),
+            ]),
+          ),
         })
         .passthrough(),
       env: z.record(z.string(), z.string()).optional(),
@@ -1250,7 +1256,7 @@ export class HubHarness {
     assert.ok(execution.agentSessionId);
     const session = await this.requireDatabase().findAgentSession(execution.agentSessionId);
     const mcp = session?.creationOptions.mcpServers?.["hub"];
-    assert.ok(mcp);
+    assert.ok(mcp && mcp.type === "http");
     const response = await fetch(new URL(new URL(mcp.url).pathname, this.origin), {
       method: "POST",
       headers: {
@@ -2735,7 +2741,11 @@ class TestDaemon {
     >,
   ): Promise<void> {
     this.createRequests += 1;
-    const pathId = new URL(request.config.mcpServers["hub"]!.url).pathname.split("/")[2]!;
+    const hub = request.config.mcpServers["hub"];
+    const hubUrl =
+      hub !== undefined && "url" in hub && typeof hub.url === "string" ? hub.url : undefined;
+    if (hubUrl === undefined) throw new Error("hub mcp server missing");
+    const pathId = new URL(hubUrl).pathname.split("/")[2]!;
     const resolved = await this.resolveExecutionId?.(pathId);
     const executionId = resolved ?? pathId;
     const pending = { requestId: request.requestId, executionId };

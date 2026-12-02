@@ -143,6 +143,7 @@ async function fixture(now = Date.now) {
     const owner = await execution(ownerId);
     const session = await database.findAgentSession(owner.agentSessionId!);
     const mcp = session!.creationOptions.mcpServers!["hub"]!;
+    if (mcp.type !== "http") throw new Error("hub mcp server is http");
     const response = await capabilities.handleSession(
       new Request(mcp.url, {
         method: "POST",

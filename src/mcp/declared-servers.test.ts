@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import { z } from "zod";
 import { compileHubConfig, parseCompiledHubConfig } from "../config/compiler.js";
-import { serveMcpTools } from "../test-utils/mcp-http.js";
+import type { McpServerConfig } from "../daemons/protocol.js";
+import { listStreamableHttpTools, serveMcpTools } from "../test-utils/mcp-http.js";
 import { compileTriggerDocument, TriggerDocumentError } from "../triggers/configuration/index.js";
 import { attachDeclaredMcpServers, McpServerPreflightError } from "./declared-servers.js";
 
@@ -159,6 +160,22 @@ run:
     );
     assert.throws(
       () =>
+        compileHubConfig(
+          hubConfig({
+            tools: {
+              url: "https://tools.example/mcp",
+              command: "node",
+            },
+          }),
+        ),
+      /set url or command, not both/u,
+    );
+    assert.throws(
+      () => compileHubConfig(hubConfig({ tools: { command: "node", headers: { A: "b" } } })),
+      /headers belong to a url server/u,
+    );
+    assert.throws(
+      () =>
         compileTriggerDocument(
           document.replace("required_tools: [alpha, beta]", "required_tools: alpha"),
         ),
@@ -182,9 +199,10 @@ run:
             },
           },
           env: {},
-          listToolNames: async () => {
+          cwd: "/repo",
+          listTools: async () => {
             listed = true;
-            return [];
+            return {};
           },
         }),
       (error: unknown) => {
@@ -209,7 +227,8 @@ run:
             },
           },
           env: {},
-          listToolNames: async () => [],
+          cwd: "/repo",
+          listTools: async () => ({}),
         }),
       (error: unknown) => {
         assert.ok(error instanceof McpServerPreflightError);
@@ -233,13 +252,21 @@ run:
       },
       env: { TOOL_TOKEN: TOKEN, OTHER: "other-value" },
       deniedTools: ["beta"],
-      listToolNames: async (server) => {
+      cwd: "/repo",
+      listTools: async (servers) => {
+        const server = servers["tools"];
+        assert.equal(server?.type, "http");
+        if (server?.type !== "http") return {};
         assert.equal(server.headers?.["Authorization"], `Bearer ${TOKEN}`);
         assert.equal(server.headers?.["Extra"], "other-value");
-        return ["alpha", "beta"];
+        return { tools: ["alpha", "beta"] };
       },
     });
-    assert.equal(attached.mcpServers["tools"]?.headers?.["Authorization"], `Bearer ${TOKEN}`);
+    const attachedServer = attached.mcpServers["tools"];
+    assert.equal(attachedServer?.type, "http");
+    if (attachedServer?.type === "http") {
+      assert.equal(attachedServer.headers?.["Authorization"], `Bearer ${TOKEN}`);
+    }
     assert.deepEqual(attached.tools, [{ server: "tools", tool: "alpha" }]);
 
     await assert.rejects(
@@ -254,7 +281,8 @@ run:
           },
           env: {},
           deniedTools: ["alpha"],
-          listToolNames: async () => ["alpha"],
+          cwd: "/repo",
+          listTools: async () => ({ tools: ["alpha"] }),
         }),
       (error: unknown) => {
         assert.ok(error instanceof McpServerPreflightError);
@@ -276,7 +304,8 @@ run:
             },
           },
           env: {},
-          listToolNames: async () => {
+          cwd: "/repo",
+          listTools: async () => {
             throw new Error(`unauthorized Bearer ${TOKEN}`);
           },
         }),
@@ -289,6 +318,52 @@ run:
         return true;
       },
     );
+  });
+
+  it("resolves a stdio server on the daemon and keeps the command exclusive", async () => {
+    const compiled = compileHubConfig(
+      hubConfig({
+        local: {
+          command: "node",
+          args: ["/opt/tools/index.js"],
+          env: { TOOL_TOKEN: "${{ env.TOOL_TOKEN }}" },
+          cwd: "/opt/tools",
+          required_tools: ["alpha"],
+        },
+      }),
+    );
+    assert.deepEqual(compiled.triggers[0]?.steps[0]?.mcpServers, {
+      local: {
+        command: "node",
+        args: ["/opt/tools/index.js"],
+        env: { TOOL_TOKEN: "${{ env.TOOL_TOKEN }}" },
+        cwd: "/opt/tools",
+        requiredTools: ["alpha"],
+      },
+    });
+    const seen: McpServerConfig[] = [];
+    const attached = await attachDeclaredMcpServers({
+      servers: compiled.triggers[0]?.steps[0]?.mcpServers ?? {},
+      env: { TOOL_TOKEN: TOKEN },
+      cwd: "/repo",
+      listTools: async (servers, cwd) => {
+        const server = servers["local"];
+        assert.ok(server);
+        seen.push(server);
+        assert.equal(cwd, "/repo");
+        return { local: ["alpha"] };
+      },
+    });
+    assert.deepEqual(seen, [
+      {
+        type: "stdio",
+        command: "node",
+        args: ["/opt/tools/index.js"],
+        env: { TOOL_TOKEN: TOKEN },
+        cwd: "/opt/tools",
+      },
+    ]);
+    assert.deepEqual(attached.tools, [{ server: "local", tool: "alpha" }]);
   });
 
   it("lists a live server, fails closed when a tool is missing, and reports a tool error", async () => {
@@ -337,6 +412,8 @@ run:
           },
         },
         env: { TOOL_TOKEN: TOKEN },
+        cwd: "/repo",
+        listTools: (servers) => listDeclared(servers),
       });
       assert.deepEqual(
         attached.tools.map((tool) => tool.tool),
@@ -379,13 +456,30 @@ async function attachFailure(
         },
       },
       env: { TOOL_TOKEN: TOKEN },
-      timeoutMs: 2_000,
+      cwd: "/repo",
+      listTools: (servers) => listDeclared(servers, 2_000),
     });
   } catch (error) {
     assert.ok(error instanceof McpServerPreflightError);
     return error;
   }
   throw new Error("preflight succeeded");
+}
+
+async function listDeclared(
+  servers: Readonly<Record<string, McpServerConfig>>,
+  timeoutMs = 10_000,
+): Promise<Record<string, readonly string[]>> {
+  const listed: Record<string, readonly string[]> = {};
+  for (const [name, server] of Object.entries(servers)) {
+    if (server.type !== "http" || server.url === undefined) throw new Error("expected http");
+    listed[name] = await listStreamableHttpTools({
+      url: server.url,
+      ...(server.headers === undefined ? {} : { headers: server.headers }),
+      timeoutMs,
+    });
+  }
+  return listed;
 }
 
 const ToolContentSchema = z.array(z.object({ text: z.string().optional() }));

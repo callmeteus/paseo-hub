@@ -29,7 +29,7 @@ export interface DaemonCreateAgentOptions {
    */
   idleTimeoutMs?: number;
   env: Record<string, string>;
-  mcpServers?: Record<string, McpHttpServerConfig>;
+  mcpServers?: Record<string, McpServerConfig>;
   worktree?: WorktreeTarget;
   /**
    * Prompt files written under `.paseo/automations/` in the run directory before the agent starts.
@@ -52,6 +52,27 @@ export interface McpHttpServerConfig {
   type: "http";
   url: string;
   headers?: Record<string, string>;
+}
+
+export interface McpStdioServerConfig {
+  type: "stdio";
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+  cwd?: string;
+}
+
+export type McpServerConfig = McpHttpServerConfig | McpStdioServerConfig;
+
+/** The daemon listed tools and one server failed. The message is already scrubbed. */
+export class McpDaemonListError extends Error {
+  constructor(
+    readonly server: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "McpDaemonListError";
+  }
 }
 
 export type DaemonTimelineItem = Extract<
@@ -96,6 +117,16 @@ export interface DaemonConnection {
   validateAgentConfiguration(agent: CompiledAgent): Promise<AgentValidationVerdict>;
   /** True when this daemon writes `automationFiles` before the agent starts. */
   automationFilesSupported?: boolean;
+  /** True when this daemon can list declared MCP tools before the agent starts. */
+  mcpPreflightSupported?: boolean;
+  /**
+   * Starts each server on the daemon machine and returns its tool names.
+   * Throws {@link McpDaemonListError} when one server does not list.
+   */
+  preflightMcpServers?(
+    servers: Record<string, McpServerConfig>,
+    cwd: string,
+  ): Promise<Record<string, readonly string[]>>;
 }
 
 /** A durable daemon request may have succeeded before its acknowledgement was lost. */

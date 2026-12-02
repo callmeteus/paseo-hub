@@ -48,6 +48,9 @@ function mcpPreflightNotice(failure: McpPreflightFailure, locale: string | undef
   if (failure.kind === "header") {
     return message(locale, "failure.mcpHeader", { server: failure.server });
   }
+  if (failure.kind === "unsupported") {
+    return message(locale, "failure.mcpUnsupported", { server: failure.server });
+  }
   return message(locale, "failure.mcpUnreachable", { server: failure.server });
 }
 

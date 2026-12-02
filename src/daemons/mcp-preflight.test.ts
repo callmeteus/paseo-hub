@@ -8,13 +8,13 @@ import { createMemoryDatabase } from "../db/memory.js";
 import type { LaunchMachineIntent } from "../dispatcher/launch-machine-intent.js";
 import { createLogger } from "../logger.js";
 import { readMcpPreflightReason } from "../mcp/schema.js";
-import { serveMcpTools } from "../test-utils/mcp-http.js";
+import { listStreamableHttpTools, serveMcpTools } from "../test-utils/mcp-http.js";
 import { FailureLogStream } from "../test-utils/failure-logs.js";
 import { agentFailureNotice } from "../triggers/failure-notice.js";
 import type { TriggerProvider } from "../triggers/index.js";
 import type { AgentConnection } from "./agents/index.js";
 import { createDaemonDispatchLifecycle, DaemonDispatchFailure } from "./lifecycle.js";
-import type { DaemonConnection, DaemonCreateAgentOptions } from "./protocol.js";
+import type { DaemonConnection, DaemonCreateAgentOptions, McpServerConfig } from "./protocol.js";
 
 const TOKEN = "mcp-preflight-token";
 const directories: string[] = [];
@@ -101,34 +101,101 @@ describe("MCP preflight before the agent starts", () => {
       assert.equal(reasons.length, 0);
       const created = agents.created[0];
       assert.ok(created);
-      assert.equal(created.mcpServers?.["tools"]?.headers?.["Authorization"], `Bearer ${TOKEN}`);
-      assert.ok(created.mcpServers?.["hub"]);
-      assert.notEqual(created.mcpServers?.["hub"]?.headers?.["Authorization"], `Bearer ${TOKEN}`);
-      assert.equal(
-        created.toolPolicy?.preapproved.some(
-          (grant) => grant.server === "tools" && grant.tool === "alpha",
-        ),
-        true,
-      );
-      assert.equal(
-        created.toolPolicy?.preapproved.some((grant) => grant.tool === "beta"),
-        false,
-      );
       const execution = await fixture.database.findAgentExecutionById(result.execution.id);
       assert.equal(execution?.status, "running");
       assert.ok(execution?.agentSessionId);
       const session = await fixture.database.findAgentSession(execution.agentSessionId);
-      assert.equal(
-        session?.creationOptions.mcpServers?.["tools"]?.headers?.["Authorization"],
-        `Bearer ${TOKEN}`,
-      );
+      assertResolvedSession(created, session?.creationOptions.mcpServers?.["tools"]);
       assert.equal(fixture.stream.text().includes(TOKEN), false);
     } finally {
       await lifecycle.stop();
       await server.close();
     }
   });
+
+  it("starts a stdio server with the resolved environment and does not call the model when a tool is missing", async () => {
+    const fixture = await dispatchFixture();
+    const reasons: string[] = [];
+    const agents = recordingAgents();
+    const seen: Array<{ servers: Record<string, McpServerConfig>; cwd: string }> = [];
+    const lifecycle = lifecycleFor(fixture, agents.agents, reasons, async (servers, cwd) => {
+      seen.push({ servers, cwd });
+      return { local: ["alpha"] };
+    });
+    try {
+      await assert.rejects(
+        () => lifecycle.dispatchLaunchMachineIntent(stdioIntent(fixture, ["alpha", "beta"])),
+        (error: unknown) => {
+          assert.ok(error instanceof DaemonDispatchFailure);
+          assert.deepEqual(readMcpPreflightReason(error.reason)?.missingTools, ["beta"]);
+          return true;
+        },
+      );
+      assert.equal(agents.created.length, 0);
+      assert.equal(agents.sends, 0);
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0]?.cwd, "/repo");
+      assert.deepEqual(seen[0]?.servers["local"], {
+        type: "stdio",
+        command: "node",
+        args: ["/opt/tools/index.js"],
+        env: { TOOL_TOKEN: TOKEN },
+        cwd: "/opt/tools",
+      });
+      await expectNotice(reasons, /faltam as ferramentas `beta`/u);
+      assert.equal(fixture.stream.text().includes(TOKEN), false);
+    } finally {
+      await lifecycle.stop();
+    }
+  });
+
+  it("does not start when the daemon cannot list tools", async () => {
+    const fixture = await dispatchFixture();
+    const reasons: string[] = [];
+    const agents = recordingAgents();
+    const lifecycle = lifecycleFor(fixture, agents.agents, reasons, undefined, false);
+    try {
+      await assert.rejects(
+        () => lifecycle.dispatchLaunchMachineIntent(intent(fixture, "http://127.0.0.1:1/mcp")),
+        (error: unknown) => {
+          assert.ok(error instanceof DaemonDispatchFailure);
+          assert.equal(readMcpPreflightReason(error.reason)?.kind, "unsupported");
+          return true;
+        },
+      );
+      assert.equal(agents.created.length, 0);
+      assert.equal(agents.sends, 0);
+      await expectNotice(reasons, /não confere o servidor de ferramentas `tools`/u);
+    } finally {
+      await lifecycle.stop();
+    }
+  });
 });
+
+function assertResolvedSession(
+  created: DaemonCreateAgentOptions,
+  stored: McpServerConfig | undefined,
+): void {
+  assert.equal(httpAuthorization(created.mcpServers?.["tools"]), `Bearer ${TOKEN}`);
+  assert.notEqual(httpAuthorization(created.mcpServers?.["hub"]), `Bearer ${TOKEN}`);
+  assert.equal(httpAuthorization(stored), `Bearer ${TOKEN}`);
+  assert.equal(
+    created.toolPolicy.preapproved.some(
+      (grant) => grant.server === "tools" && grant.tool === "alpha",
+    ),
+    true,
+  );
+  assert.equal(
+    created.toolPolicy.preapproved.some((grant) => grant.tool === "beta"),
+    false,
+  );
+}
+
+function httpAuthorization(server: McpServerConfig | undefined): string | undefined {
+  assert.equal(server?.type, "http");
+  if (server?.type !== "http") return undefined;
+  return server.headers?.["Authorization"];
+}
 
 async function expectNotice(reasons: string[], pattern: RegExp): Promise<void> {
   assert.equal(reasons.length, 1);
@@ -186,6 +253,11 @@ function lifecycleFor(
   fixture: Awaited<ReturnType<typeof dispatchFixture>>,
   agents: AgentConnection,
   reasons: string[],
+  preflight?: (
+    servers: Record<string, McpServerConfig>,
+    cwd: string,
+  ) => Promise<Record<string, readonly string[]>>,
+  supported = true,
 ) {
   const connection: DaemonConnection = {
     agents,
@@ -194,6 +266,21 @@ function lifecycleFor(
     },
     refreshProviderSnapshot: async () => {},
     validateAgentConfiguration: async () => ({ valid: true }),
+    mcpPreflightSupported: supported,
+    preflightMcpServers:
+      preflight ??
+      (async (servers) => {
+        const listed: Record<string, readonly string[]> = {};
+        for (const [name, server] of Object.entries(servers)) {
+          if (server.type !== "http") throw new Error("expected http");
+          listed[name] = await listStreamableHttpTools({
+            url: server.url,
+            ...(server.headers === undefined ? {} : { headers: server.headers }),
+            timeoutMs: 2_000,
+          });
+        }
+        return listed;
+      }),
   };
   const provider: TriggerProvider = {
     name: "slack",
@@ -251,6 +338,24 @@ function intent(
     configurationRevisionId: fixture.revisionId,
     deadlineAt: new Date(Date.now() + 60_000),
     hubConfig: {},
+  };
+}
+
+function stdioIntent(
+  fixture: Awaited<ReturnType<typeof dispatchFixture>>,
+  requiredTools: string[],
+): LaunchMachineIntent {
+  return {
+    ...intent(fixture, "http://127.0.0.1:9/mcp", requiredTools),
+    mcpServers: {
+      local: {
+        command: "node",
+        args: ["/opt/tools/index.js"],
+        env: { TOOL_TOKEN: "${{ env.TOOL_TOKEN }}" },
+        cwd: "/opt/tools",
+        requiredTools,
+      },
+    },
   };
 }
 
