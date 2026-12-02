@@ -29,6 +29,8 @@ const PRESERVE_KEYS = [
   "title",
   "auto_archive",
   "background",
+  "allow_questions",
+  "runtime_warning",
 ] as const;
 
 export interface AgentFields {

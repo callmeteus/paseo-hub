@@ -163,6 +163,32 @@ describe("self-contained trigger documents", () => {
     });
   });
 
+  it("compiles an explicit question opt-in and a runtime warning", () => {
+    const yaml = trigger.replace(
+      "  max_runtime: 90m",
+      "  max_runtime: 90m\n  allow_questions: true\n  runtime_warning: 10m",
+    );
+    const compiled = compileTriggerDocument(yaml);
+    const step = compiled.events[0]?.steps[0];
+    assert.equal(step?.allowQuestions, true);
+    assert.deepEqual(step?.runtimeWarning, { kind: "duration", ms: 600_000 });
+    const again = singleAgentRun(
+      parseTriggerDocument(serializeTriggerDocument(compiled.authored)).run,
+    );
+    assert.equal(again.allow_questions, true);
+    assert.equal(again.runtime_warning, "10m");
+  });
+
+  it("rejects a runtime warning that is not a duration or a percentage", () => {
+    assert.throws(
+      () =>
+        parseTriggerDocument(
+          trigger.replace("  max_runtime: 90m", "  max_runtime: 90m\n  runtime_warning: soon"),
+        ),
+      /runtime_warning must be a duration/u,
+    );
+  });
+
   it("rejects a non-boolean background value", () => {
     assert.throws(
       () => parseTriggerDocument(trigger.replace("run:", 'run:\n  background: "true"')),
@@ -214,9 +240,13 @@ run:
   reactions:
     - agent: { provider: codex, mode: full-access }
       prompt: Handle it
+      allow_questions: true
+      runtime_warning: 10%
 `);
 
     assert.equal(compiled.events[0]?.locale, "pt-BR");
+    assert.equal(compiled.events[0]?.steps[0]?.allowQuestions, true);
+    assert.deepEqual(compiled.events[0]?.steps[0]?.runtimeWarning, { kind: "ratio", ratio: 0.1 });
   });
 
   it("compiles an authored title template and preserves it through canonical YAML", () => {

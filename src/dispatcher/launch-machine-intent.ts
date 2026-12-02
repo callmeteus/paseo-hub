@@ -4,6 +4,7 @@ import type { WorktreeTarget } from "../config/index.js";
 import type { JsonValue } from "../config/compiler.js";
 import type { CompiledGitHubAuthority } from "../config/github-authority.js";
 import type { Guardrail } from "../workflows/guardrails.js";
+import type { RuntimeWarning } from "../config/runtime-warning.js";
 
 export const DEFAULT_STARTUP_TIMEOUT_MS = 120_000;
 
@@ -51,6 +52,12 @@ export interface LaunchMachineIntent {
   allowOutputs: readonly AllowedOutput[];
   /** Tool names this run must not use, from the trigger's `denied_tools`. */
   deniedTools?: readonly string[];
+  /** When true, the provider's interactive question tool stays available. */
+  allowQuestions?: boolean;
+  /** Lead before the hard deadline. Absent means 10% of this run's max runtime. */
+  runtimeWarning?: RuntimeWarning;
+  /** Locale of the sentences sent to the agent. Absent reads as English. */
+  locale?: string;
   replyGuard?: { matchesRegex: string };
   timeoutMs?: number;
   startupTimeoutMs?: number;
@@ -83,6 +90,9 @@ export function buildLaunchMachineIntent(input: {
   agent: TriggerAgentConfig;
   allowOutputs: readonly AllowedOutput[];
   deniedTools?: readonly string[];
+  allowQuestions?: boolean;
+  runtimeWarning?: RuntimeWarning;
+  locale?: string;
   replyGuard?: { matchesRegex: string };
   timeoutMs?: number;
   startupTimeoutMs?: number;
@@ -112,6 +122,9 @@ export function buildLaunchMachineIntent(input: {
     agent: input.agent,
     allowOutputs: input.allowOutputs,
     ...(input.deniedTools === undefined ? {} : { deniedTools: input.deniedTools }),
+    ...(input.allowQuestions === true ? { allowQuestions: true } : {}),
+    ...(input.runtimeWarning === undefined ? {} : { runtimeWarning: input.runtimeWarning }),
+    ...(input.locale === undefined ? {} : { locale: input.locale }),
     ...(input.replyGuard === undefined ? {} : { replyGuard: input.replyGuard }),
     ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
     ...(input.startupTimeoutMs === undefined ? {} : { startupTimeoutMs: input.startupTimeoutMs }),

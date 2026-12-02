@@ -5,6 +5,7 @@ import { DaemonResponseLostError } from "./protocol.js";
 import { ENROLLMENT_LIFETIME_MS } from "./registration.js";
 import { HubHarness } from "./test-utils/hub-harness.js";
 import { currentProjectConfigurationFiles } from "../test-utils/current-project-configuration.js";
+import { promptDeliveredToAgent } from "./unattended-execution.js";
 
 describe("daemon enrollment and execution", () => {
   let hub: HubHarness;
@@ -172,7 +173,7 @@ describe("daemon enrollment and execution", () => {
       },
     );
     assert.equal(agent.cwd, "/workspace");
-    assert.equal(agent.prompt, "Reply pong.");
+    assert.equal(agent.prompt, unattendedPrompt("Reply pong."));
     assert.equal(agent.thinkingOptionId, "xhigh");
     assert.deepEqual(agent.toolPolicy, {
       preapproved: [
@@ -230,7 +231,7 @@ describe("daemon enrollment and execution", () => {
     await hub.dispatch({
       outputContext: { provider: "discord", channelId: "channel-1" },
     });
-    assert.equal(hub.createdAgentLaunch().prompt, "Reply pong.");
+    assert.equal(hub.createdAgentLaunch().prompt, unattendedPrompt("Reply pong."));
     assert.deepEqual(hub.createdAgentLaunch().toolPolicy, {
       preapproved: [
         { kind: "mcp", server: "hub", tool: "finish_execution" },
@@ -246,7 +247,7 @@ describe("daemon enrollment and execution", () => {
     await hub.dispatch({
       outputContext: { provider: "manual", channelId: "channel-1" },
     });
-    assert.equal(hub.createdAgentLaunch().prompt, "Reply pong.");
+    assert.equal(hub.createdAgentLaunch().prompt, unattendedPrompt("Reply pong."));
     assert.deepEqual(hub.createdAgentLaunch().toolPolicy, {
       preapproved: [
         { kind: "mcp", server: "hub", tool: "finish_execution" },
@@ -320,7 +321,7 @@ describe("daemon enrollment and execution", () => {
       outputContext: { provider: "discord", channelId: "channel-1" },
     });
 
-    assert.equal(hub.createdAgentLaunch().prompt, "Reply pong.");
+    assert.equal(hub.createdAgentLaunch().prompt, unattendedPrompt("Reply pong."));
     assert.deepEqual(
       (await hub.listExecutionTools(result.execution.id)).map(({ name, description }) => ({
         name,
@@ -405,7 +406,7 @@ describe("daemon enrollment and execution", () => {
         },
       ],
     );
-    assert.equal(launch.prompt, "Classify the request.");
+    assert.equal(launch.prompt, unattendedPrompt("Classify the request."));
     assert.deepEqual(exposedTools[0]?.inputSchema, {
       type: "object",
       additionalProperties: false,
@@ -444,7 +445,9 @@ describe("daemon enrollment and execution", () => {
     assert.equal(classifierLaunch.cwd, "/workspace/hub");
     assert.equal(
       classifierLaunch.prompt,
-      "Choose one configured repository environment and one complete named agent configuration.\n\n<@UBOT> investigate the routing failure",
+      unattendedPrompt(
+        "Choose one configured repository environment and one complete named agent configuration.\n\n<@UBOT> investigate the routing failure",
+      ),
     );
     assert.deepEqual(
       (await hub.listExecutionTools(classifier.id)).map(({ name }) => name),
@@ -477,7 +480,7 @@ describe("daemon enrollment and execution", () => {
     const workerLaunch = hub.createdAgentLaunch();
     assert.equal(workerLaunch.provider, "codex");
     assert.equal(workerLaunch.cwd, "/workspace/paseo");
-    assert.equal(workerLaunch.prompt, "<@UBOT> investigate the routing failure");
+    assert.equal(workerLaunch.prompt, unattendedPrompt("<@UBOT> investigate the routing failure"));
     assert.equal(workerLaunch.thinkingOptionId, "xhigh");
     assert.deepEqual(workerLaunch.providerOptions, {
       sandbox_workspace_write: {
@@ -563,7 +566,7 @@ describe("daemon enrollment and execution", () => {
       hub.releaseLaunchMaterialization();
       await hub.waitForRecoveredExecution(handedOff.execution.id);
       await hub.waitForDeliveredPrompts(1);
-      assert.equal(hub.createdAgentLaunch().prompt, "token=<secret>");
+      assert.equal(hub.createdAgentLaunch().prompt, unattendedPrompt("token=<secret>"));
       assert.equal(Reflect.get(Object(hub.createdAgentLaunch().env), "TOKEN"), "resolved-secret");
       assert.deepEqual(hub.createdAgentLaunch().worktree, {
         mode: "checkout-branch",
@@ -814,7 +817,7 @@ describe("daemon enrollment and execution", () => {
     const recovered = await hub.execution(execution.id);
 
     await hub.waitForDeliveredPrompts(1);
-    assert.equal(hub.createdAgentLaunch().prompt, "token=<secret>");
+    assert.equal(hub.createdAgentLaunch().prompt, unattendedPrompt("token=<secret>"));
     assert.equal(Reflect.get(Object(hub.createdAgentLaunch().env), "TOKEN"), "resolved-secret");
     assert.deepEqual(hub.createdAgentLaunch().worktree, {
       mode: "checkout-branch",
@@ -1026,7 +1029,7 @@ describe("daemon enrollment and execution", () => {
     assert.equal(hub.createdAgentLaunch().prompt, undefined);
     hub.acceptSpawn();
     await dispatch;
-    assert.equal(hub.createdAgentLaunch().prompt, "Reply pong.");
+    assert.equal(hub.createdAgentLaunch().prompt, unattendedPrompt("Reply pong."));
   });
 
   it("retains deadline cleanup when spawn never materializes", async () => {
@@ -2215,6 +2218,60 @@ describe("daemon enrollment and execution", () => {
     assert.equal(hub.createdAgentCount(), 0);
   });
 
+  it("does not expose the interactive question tool", async () => {
+    await hub.connectDaemon();
+    await hub.dispatch();
+    const launch = hub.createdAgentLaunch();
+    assert.deepEqual(launch.providerOptions, { permission: { question: "deny" } });
+    assert.equal(launch.prompt, unattendedPrompt("Reply pong."));
+    assert.match(launch.prompt, /Hub reply tool/u);
+    assert.match(launch.prompt, /end your turn/u);
+  });
+
+  it("keeps the question tool when the trigger allows it", async () => {
+    await hub.connectDaemon();
+    await hub.dispatch({ allowQuestions: true });
+    const launch = hub.createdAgentLaunch();
+    assert.equal(launch.providerOptions, undefined);
+    assert.equal(launch.prompt, "Reply pong.");
+  });
+
+  it("keeps an OpenCode permission that already allows questions", async () => {
+    await hub.connectDaemon();
+    await hub.dispatch({
+      agent: {
+        provider: "opencode",
+        options: { permission: { question: "allow" } },
+      },
+    });
+    const launch = hub.createdAgentLaunch();
+    assert.deepEqual(launch.providerOptions, { permission: { question: "allow" } });
+    assert.equal(launch.prompt, "Reply pong.");
+  });
+
+  it("warns once when a tenth of the runtime remains", async () => {
+    await hub.connectDaemon();
+    await hub.dispatch({ timeoutMs: 10_000 });
+    assert.equal(hub.sentAgentTexts().length, 1);
+    await hub.advanceDispatchTime(8_999);
+    assert.equal(hub.sentAgentTexts().length, 1);
+    await hub.advanceDispatchTime(1);
+    assert.equal(hub.sentAgentTexts().length, 2);
+    assert.match(hub.sentAgentTexts()[1] ?? "", /Time left: 1 second/u);
+    await hub.advanceDispatchTime(100);
+    assert.equal(hub.sentAgentTexts().length, 2);
+  });
+
+  it("does not warn when the execution finishes first", async () => {
+    await hub.connectDaemon();
+    const result = await hub.dispatch({ timeoutMs: 10_000 });
+    assert.equal(await hub.completeExecution(result.execution.id), 200);
+    await hub.waitForExecutionStatus(result.execution.id, "succeeded");
+    const sent = hub.sentAgentTexts().length;
+    await hub.advanceDispatchTime(9_000);
+    assert.equal(hub.sentAgentTexts().length, sent);
+  });
+
   it("tears down sockets, server, database, and container idempotently", async () => {
     await hub.connectDaemon();
 
@@ -2226,6 +2283,10 @@ describe("daemon enrollment and execution", () => {
     assert.equal(await HubHarness.startupFailureRollsBack(), true);
   });
 });
+
+function unattendedPrompt(prompt: string): string {
+  return promptDeliveredToAgent({ prompt });
+}
 
 function toolResultIsError(response: Record<string, unknown>): boolean | undefined {
   const result = response["result"];

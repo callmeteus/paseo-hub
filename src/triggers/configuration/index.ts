@@ -306,6 +306,10 @@ function legacyAgentStep(
     ...(authored.run.github === undefined ? {} : { github: authored.run.github }),
     ...(authored.run.output === undefined ? {} : { output: authored.run.output }),
     ...(authored.run.slack_agent === undefined ? {} : { slack_agent: authored.run.slack_agent }),
+    ...(authored.run.allow_questions === true ? { allow_questions: true } : {}),
+    ...(authored.run.runtime_warning === undefined
+      ? {}
+      : { runtime_warning: authored.run.runtime_warning }),
     ...(allowOutputs.length === 0 ? {} : { allow_outputs: allowOutputs }),
     auto_archive: authored.run.auto_archive,
     background: authored.run.background,

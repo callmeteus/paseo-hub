@@ -74,7 +74,9 @@ describeHubE2E("Paseo Hub cross-repository contract", () => {
     await hub.installProductionConfiguration(prompt);
     const run = await hub.runManual("long-prompt", "requested");
     const completed = await hub.completedRun(run.executionId);
-    assert.equal(completed.prompt, prompt);
+    const completedPrompt = completed.prompt ?? "";
+    assert.equal(completedPrompt.endsWith(prompt), true);
+    assert.match(completedPrompt, /interactive question tool is unavailable/u);
     assert.equal(completed.status, "succeeded");
     const session = await hub.sessionEvidence(run.executionId);
     assert.equal(session.agentId, run.agentId);
