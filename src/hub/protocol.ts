@@ -110,6 +110,8 @@ export const HubDaemonServerInfoEnvelopeSchema = z.object({
             hubAutomationFiles: z.boolean().optional(),
             // COMPAT(hubMcpPreflight): added in v0.17.0, remove gate after 2027-12-02.
             hubMcpPreflight: z.boolean().optional(),
+            // COMPAT(hubMcpElicitation): added in v0.18.0, remove gate after 2027-12-20.
+            hubMcpElicitation: z.boolean().optional(),
           })
           .optional(),
       })
@@ -232,7 +234,34 @@ export const RefreshProvidersSnapshotResponseSchema = z.object({
 
 export const HubExecutionControlActionSchema = z.enum(["interrupt", "archive"]);
 
-const RpcErrorSchema = z.object({
+/**
+ * A daemon forwards an MCP confirmation its Hub-owned agent is blocked on.
+ *
+ * The Hub answers with `hub.mcp.elicitation.response`: `accept` carries the
+ * fields the person filled in, `decline` ends the call instead.
+ */
+export const HubMcpElicitationRequestEnvelopeSchema = z.object({
+  type: z.literal("session"),
+  message: z.object({
+    type: z.literal("hub.mcp.elicitation.request"),
+    payload: z.object({
+      requestId: z.string(),
+      agentId: z.string(),
+      server: z.string(),
+      tool: z.string().nullable(),
+      message: z.string(),
+      requestedSchema: z.unknown(),
+      timeoutMs: z.number().int().positive(),
+    }),
+  }),
+});
+
+export type HubMcpElicitationRequest = z.infer<
+  typeof HubMcpElicitationRequestEnvelopeSchema
+>["message"]["payload"];
+export type HubMcpElicitationAction = "accept" | "decline" | "cancel";
+
+export const RpcErrorSchema = z.object({
   type: z.literal("rpc_error"),
   payload: z.object({
     requestId: z.string(),

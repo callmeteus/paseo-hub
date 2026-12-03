@@ -80,3 +80,42 @@ value.
 
 If the server fails during the run, the tool call returns that error to the
 agent. It is not reported as an unknown tool. Hub does not proxy the call.
+
+## Confirmation before a write
+
+An MCP server can ask the client for operator confirmation before it acts (MCP
+elicitation). On a Hub run nobody is watching the daemon, so the daemon
+forwards the request and the Hub draws it in the conversation that started the
+run: the Slack thread or the Telegram chat. The person releases or refuses, and
+the tool call continues with that answer.
+
+The daemon must advertise `features.hubMcpElicitation`. An older daemon keeps
+the request on its own question card.
+
+```yaml
+mcp_servers:
+  luckymaker-prod:
+    command: node
+    args: [/opt/luckymaker-prod/dist/index.js]
+    required_tools: [lm_prod_exec]
+    elicitation:
+      approvers: [U0123ABCD, sre-devops]
+      timeout_seconds: 900
+```
+
+`approvers` uses the same entries as `filters.from_users`: a Slack id, a
+username, or `*` for anyone in the conversation. Omitted, only the person whose
+message started the run may answer. A click from anyone else leaves the card
+untouched and answers the person privately (Slack) or with a short reply
+(Telegram).
+
+`timeout_seconds` defaults to 900 and cannot exceed what the daemon will wait.
+When it passes, the Hub declines, edits the card to say it expired without an
+answer, and the tool call ends with the server's own refusal. The buttons never
+stay on a card nobody can answer.
+
+A request that asks for fields a button cannot fill (a duration, free text) is
+refused instead of invented: the card says which fields were needed, and the
+agent gets the refusal. The answer is always recorded in the log with the
+server, the tool, the execution id, who answered and when. No header, env
+value, or other secret is written.

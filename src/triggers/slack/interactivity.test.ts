@@ -30,6 +30,39 @@ describe("Slack interactivity", () => {
     assert.equal(accepted, false);
   });
 
+  it("answers an MCP confirmation click without accepting a run", async () => {
+    const clicks: unknown[] = [];
+    let accepted = 0;
+    const endpoint = source(
+      () => {
+        accepted += 1;
+        return Promise.reject(new Error("an elicitation click is not a run"));
+      },
+      undefined,
+      undefined,
+      async (input) => {
+        clicks.push(input);
+      },
+    );
+
+    const response = await endpoint.handle(
+      formRequest(blockActions("paseo_elicit_allow", "req-1", "Liberar")),
+    );
+
+    assert.equal(response.status, 200);
+    assert.equal(accepted, 0);
+    assert.deepEqual(clicks, [
+      {
+        teamId: "T123",
+        channelId: "C123",
+        messageTs: CARD_TS,
+        requestId: "req-1",
+        decision: "allow",
+        actor: { id: "U123" },
+      },
+    ]);
+  });
+
   it("accepts one Continue click from the form body", async () => {
     const accepted: Array<{ deliveryId: string; source: string; payload: unknown }> = [];
     const endpoint = source((input) => {
@@ -223,6 +256,7 @@ function source(
   ) => Promise<ProviderEventAcceptance>,
   settle?: (input: SettleSlackPlanDecisionInput) => Promise<void>,
   localeFor?: (receiptId: string) => Promise<string | undefined>,
+  settleElicitation?: Parameters<typeof createSlackInteractivitySource>[0]["settleElicitation"],
 ) {
   return createSlackInteractivitySource({
     appId: APP_ID,
@@ -231,6 +265,7 @@ function source(
     accept,
     ...(settle === undefined ? {} : { settlePlanDecision: settle }),
     ...(localeFor === undefined ? {} : { localeFor }),
+    ...(settleElicitation === undefined ? {} : { settleElicitation }),
   });
 }
 

@@ -1592,6 +1592,14 @@ export interface Database {
     completionTokenHash: string,
   ): Promise<AgentExecutionRecord>;
   findAgentExecutionById(id: string): Promise<AgentExecutionRecord | undefined>;
+  /**
+   * The live execution that owns one daemon agent. A daemon request only names
+   * the agent, so the daemon id narrows it to that machine.
+   */
+  findAgentExecutionByDaemonAgent(
+    daemonId: string,
+    agentId: string,
+  ): Promise<AgentExecutionRecord | undefined>;
   findAgentExecutionForOrganization(
     organizationId: string,
     id: string,

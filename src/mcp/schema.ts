@@ -12,6 +12,23 @@ import { z } from "zod";
  */
 const SERVER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 
+/** Longest a person may take to answer an MCP confirmation. */
+export const MAX_ELICITATION_TIMEOUT_SECONDS = 1_200;
+
+/**
+ * Who may release an MCP confirmation, and for how long the card stays usable.
+ *
+ * `approvers` uses the same entries as `filters.from_users`: an id, a username,
+ * or `*` for anyone in the conversation. Absent means only the person whose
+ * message started the run.
+ */
+const McpElicitationPolicySchema = z
+  .object({
+    approvers: z.array(z.string().min(1)).min(1).optional(),
+    timeout_seconds: z.number().int().min(30).max(MAX_ELICITATION_TIMEOUT_SECONDS).optional(),
+  })
+  .strict();
+
 const DeclaredMcpServerSchema = z
   .object({
     url: z.string().min(1).optional(),
@@ -21,6 +38,8 @@ const DeclaredMcpServerSchema = z
     env: z.record(z.string().min(1), z.string()).optional(),
     cwd: z.string().min(1).optional(),
     required_tools: z.array(z.string().min(1)).optional(),
+    /** Confirmation policy when this server asks before acting. */
+    elicitation: McpElicitationPolicySchema.optional(),
   })
   .strict();
 
@@ -31,10 +50,16 @@ export const DeclaredMcpServersSchema = z
       refineDeclaredServer(name, server, context);
   });
 
+export interface CompiledElicitationPolicy {
+  approvers?: readonly string[] | undefined;
+  timeoutSeconds?: number | undefined;
+}
+
 export interface CompiledHttpMcpServer {
   url: string;
   headers?: Readonly<Record<string, string>> | undefined;
   requiredTools?: readonly string[] | undefined;
+  elicitation?: CompiledElicitationPolicy | undefined;
 }
 
 export interface CompiledStdioMcpServer {
@@ -43,17 +68,26 @@ export interface CompiledStdioMcpServer {
   env?: Readonly<Record<string, string>> | undefined;
   cwd?: string | undefined;
   requiredTools?: readonly string[] | undefined;
+  elicitation?: CompiledElicitationPolicy | undefined;
 }
 
 export type CompiledMcpServer = CompiledHttpMcpServer | CompiledStdioMcpServer;
 
 export type CompiledMcpServers = Readonly<Record<string, CompiledMcpServer>>;
 
+const CompiledElicitationPolicySchema = z
+  .object({
+    approvers: z.array(z.string().min(1)).optional(),
+    timeoutSeconds: z.number().int().positive().optional(),
+  })
+  .strict();
+
 const CompiledHttpMcpServerSchema = z
   .object({
     url: z.string().min(1),
     headers: z.record(z.string().min(1), z.string().min(1)).optional(),
     requiredTools: z.array(z.string().min(1)).optional(),
+    elicitation: CompiledElicitationPolicySchema.optional(),
   })
   .strict();
 
@@ -64,6 +98,7 @@ const CompiledStdioMcpServerSchema = z
     env: z.record(z.string().min(1), z.string()).optional(),
     cwd: z.string().min(1).optional(),
     requiredTools: z.array(z.string().min(1)).optional(),
+    elicitation: CompiledElicitationPolicySchema.optional(),
   })
   .strict();
 
@@ -170,11 +205,25 @@ export function readMcpPreflightReason(reason: string): McpPreflightFailure | un
 function compileOne(server: z.infer<typeof DeclaredMcpServerSchema>): CompiledMcpServer {
   const required =
     server.required_tools === undefined ? {} : { requiredTools: [...server.required_tools] };
+  const elicitation =
+    server.elicitation === undefined
+      ? {}
+      : {
+          elicitation: {
+            ...(server.elicitation.approvers === undefined
+              ? {}
+              : { approvers: [...server.elicitation.approvers] }),
+            ...(server.elicitation.timeout_seconds === undefined
+              ? {}
+              : { timeoutSeconds: server.elicitation.timeout_seconds }),
+          },
+        };
   if (server.url !== undefined) {
     return {
       url: server.url,
       ...(server.headers === undefined ? {} : { headers: { ...server.headers } }),
       ...required,
+      ...elicitation,
     };
   }
   if (server.command === undefined) throw new Error("mcp server needs url or command");
@@ -184,6 +233,7 @@ function compileOne(server: z.infer<typeof DeclaredMcpServerSchema>): CompiledMc
     ...(server.env === undefined ? {} : { env: { ...server.env } }),
     ...(server.cwd === undefined ? {} : { cwd: server.cwd }),
     ...required,
+    ...elicitation,
   };
 }
 

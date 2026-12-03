@@ -51,7 +51,8 @@
     "db:migrate": "tsx src/db/migrate.ts",
     "db:generate": "drizzle-kit generate",
     "db:check": "scripts/check-drizzle.sh",
-    "docker:smoke": "scripts/docker-smoke.sh"
+    "docker:smoke": "scripts/docker-smoke.sh",
+    "test:e2e:hub:mcp:elicitation": "RUN_HUB_E2E=1 vitest run src/e2e/hub-mcp-elicitation.e2e.test.ts --bail=1"
   },
   "dependencies": {
     "@asteasolutions/zod-to-openapi": "^9.1.0",

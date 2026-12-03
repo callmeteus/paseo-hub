@@ -2051,6 +2051,25 @@ class PgDatabase implements Database {
     return toAgentExecutionRecord(row);
   }
 
+  async findAgentExecutionByDaemonAgent(
+    daemonId: string,
+    agentId: string,
+  ): Promise<AgentExecutionRecord | undefined> {
+    try {
+      const rows = await query<AgentExecutionRow>(
+        this.pool,
+        `select * from agent_executions
+         where daemon_id = $1 and daemon_agent_id = $2
+         order by started_at desc limit 1`,
+        [daemonId, agentId],
+      );
+
+      return rows.rows[0] === undefined ? undefined : toAgentExecutionRecord(rows.rows[0]);
+    } catch (error) {
+      throw toDatabaseError(error);
+    }
+  }
+
   async findAgentExecutionForOrganization(
     organizationId: string,
     id: string,

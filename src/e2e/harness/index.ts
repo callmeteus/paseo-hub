@@ -1,4 +1,5 @@
 import { parseCompiledHubConfig } from "../../config/compiler.js";
+import { createHmac } from "node:crypto";
 import { spawn, execFile, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
@@ -13,12 +14,14 @@ import { DispatchedManualRunSchema, ProblemSchema } from "../../public-api/contr
 import { runCommand } from "./command.js";
 import { HubFaultProxy } from "./fault-proxy.js";
 import { SourcePaseo } from "./source-paseo.js";
+import { SLACK_E2E_APP_ID, SLACK_E2E_SIGNING_SECRET, SLACK_E2E_TEAM_ID } from "./slack-fixture.js";
 import { configurationBundleFixture } from "../../test-utils/configuration-bundle.js";
 import { currentProjectConfigurationFiles } from "../../test-utils/current-project-configuration.js";
 
 const exec = promisify(execFile);
 const HUB_ROOT = process.cwd();
 const MCP_STDIO_FIXTURE = join(HUB_ROOT, "src/e2e/harness/mcp-stdio-server.mjs");
+
 let MACHINE_KEY = "";
 const PROJECT_ID = "00000000-0000-4000-8000-000000000001";
 const PROJECT_SLUG = "default";
@@ -515,6 +518,190 @@ export class HubE2E {
     await this.enableConversationContinuation("e2e-discord");
   }
 
+  /**
+   * Installs a Slack trigger whose MCP server asks for confirmation before its
+   * tool answers. `timeout_seconds` keeps a broken case short.
+   */
+  async installMcpElicitationConfiguration(): Promise<void> {
+    const daemon = await this.requirePool().query<{ slug: string }>(
+      "select slug from daemons where presence = 'connected' order by connected_at desc limit 1",
+    );
+    const slug = daemon.rows[0]?.slug;
+    if (!slug) throw new Error("Connected daemon has no daemon slug");
+    const yaml = [
+      "environments:",
+      "  - name: mcp-elicitation",
+      "    kind: daemon",
+      `    daemon: ${slug}`,
+      `    cwd: ${JSON.stringify(this.workspace)}`,
+      "triggers:",
+      "  - name: e2e-slack",
+      "    on: e2e.slack",
+      "    max_runtime: 2h",
+      "    filters:",
+      "      from_users: [phase-five-operator]",
+      "    steps:",
+      "      - id: elicit-step",
+      "        environment: mcp-elicitation",
+      "        max_runtime: 1h",
+      "        idle_timeout: 5m",
+      "        auto_archive: true",
+      "        agent:",
+      "          provider: hub-e2e",
+      "        mcp_servers:",
+      "          local:",
+      `            command: ${JSON.stringify(process.execPath)}`,
+      `            args: [${JSON.stringify(MCP_STDIO_FIXTURE)}]`,
+      "            env:",
+      "              PASEO_E2E_MCP_TOOLS: alpha",
+      "              PASEO_E2E_MCP_ELICIT: '1'",
+      "            required_tools: [alpha]",
+      "            elicitation:",
+      "              approvers: [phase-five-operator]",
+      "              timeout_seconds: 60",
+      '        prompt: [{ text: "Deploy mcp-elicitation for phase-five-operator" }] ',
+      "        allow_outputs:",
+      "          - type: discord.reply",
+    ].join("\n");
+    const response = await fetch(`${this.requireProxy().origin}/api/v1/configurations/install`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${MACHINE_KEY}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ projectSlug: PROJECT_SLUG, files: configurationBundleFixture(yaml) }),
+    });
+    if (response.status !== 201)
+      throw new Error(
+        `install MCP elicitation configuration returned HTTP ${response.status}: ${await response.text()}`,
+      );
+    await this.enableConversationContinuation("e2e-slack");
+  }
+
+  /** A hook card the fake Slack client drew, in the order it was drawn. */
+  async slackCardEvents(): Promise<Array<Record<string, unknown>>> {
+    return (await readJsonLines(this.outputFile)).filter(
+      (record) => record["type"] === "slack_message" || record["type"] === "slack_update",
+    );
+  }
+
+  /** Waits for one Slack confirmation card and reads what a person would see. */
+  async waitForElicitationCard(timeoutMs = 60_000): Promise<{
+    messageTs: string;
+    requestId: string;
+    text: string;
+  }> {
+    let card: { messageTs: string; requestId: string; text: string } | undefined;
+    await this.observe(
+      async () => {
+        const events = await this.slackCardEvents();
+        const found = events.find(
+          (record) =>
+            record["type"] === "slack_message" &&
+            Array.isArray(record["blocks"]) &&
+            (record["blocks"] as unknown[]).some((block) => {
+              const value = block as { block_id?: string };
+              return value.block_id === "paseo_elicitation";
+            }),
+        );
+        if (found === undefined) return false;
+        const blocks = found["blocks"] as Array<Record<string, unknown>>;
+        const actions = blocks.find((block) => block["block_id"] === "paseo_elicitation");
+        const elements = (actions?.["elements"] ?? []) as Array<{ value?: unknown }>;
+        const requestId = elements[0]?.value;
+        const ts = found["ts"];
+        if (typeof ts !== "string" || typeof requestId !== "string") return false;
+        card = { messageTs: ts, requestId, text: String(found["text"] ?? "") };
+        return true;
+      },
+      "Slack elicitation card",
+      timeoutMs,
+    );
+    return card!;
+  }
+
+  /** Waits for one execution to reach a terminal status. */
+  async waitForExecutionStatus(
+    executionId: string,
+    status: "succeeded" | "failed",
+    timeoutMs = 120_000,
+  ): Promise<{ status: string; result: unknown }> {
+    let row: { status: string; result: unknown } | undefined;
+    await this.observe(
+      async () => {
+        const result = await this.requirePool().query<{ status: string; result: unknown }>(
+          "select status, result from agent_executions where id = $1",
+          [executionId],
+        );
+        row = result.rows[0];
+        return row?.status === status;
+      },
+      `execution ${status}`,
+      timeoutMs,
+    );
+    return row!;
+  }
+
+  /** Clicks one of the card's buttons the way Slack would. */
+  async clickElicitationCard(input: {
+    channelId: string;
+    messageTs: string;
+    requestId: string;
+    decision: "allow" | "decline";
+    userId?: string;
+  }): Promise<void> {
+    const body = JSON.stringify({
+      type: "block_actions",
+      api_app_id: SLACK_E2E_APP_ID,
+      team: { id: SLACK_E2E_TEAM_ID },
+      channel: { id: input.channelId },
+      user: { id: input.userId ?? "phase-five-operator" },
+      message: { ts: input.messageTs, thread_ts: input.messageTs, text: "" },
+      actions: [
+        {
+          action_id: input.decision === "allow" ? "paseo_elicit_allow" : "paseo_elicit_decline",
+          action_ts: `${input.messageTs}`,
+          value: input.requestId,
+          text: { type: "plain_text", text: input.decision },
+        },
+      ],
+    });
+    const timestamp = String(Math.floor(Date.now() / 1_000));
+    const signature = createHmac("sha256", SLACK_E2E_SIGNING_SECRET)
+      .update(`v0:${timestamp}:${body}`)
+      .digest("hex");
+    const response = await fetch(
+      `${this.requireProxy().origin}/api/integrations/slack/interactivity`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          "x-slack-request-timestamp": timestamp,
+          "x-slack-signature": `v0=${signature}`,
+        },
+        body: `payload=${encodeURIComponent(body)}`,
+      },
+    );
+    if (response.status !== 200)
+      throw new Error(
+        `Slack interactivity returned HTTP ${response.status}: ${await response.text()}`,
+      );
+  }
+
+  /** Waits for the MCP tool result the fake agent recorded. */
+  async waitForElicitationResult(executionId: string): Promise<Record<string, unknown>> {
+    let found: Record<string, unknown> | undefined;
+    await this.observe(() => {
+      return readJsonLines(this.acpRecordFile).then((records) => {
+        const record = records.find((entry) => entry["executionId"] === executionId);
+        if (record === undefined) return false;
+        found = record["elicitation"] as Record<string, unknown>;
+        return found !== undefined && found !== null;
+      });
+    }, "agent elicitation result");
+    return found!;
+  }
+
   /** A workflow step cannot author continuation, so it is set on the compiled revision. */
   private async enableConversationContinuation(triggerName: string): Promise<void> {
     const result = await this.requirePool().query<{
@@ -964,14 +1151,18 @@ export class HubE2E {
     };
   }
 
-  async dispatchTestTrigger(deliveryKey: string, conversation?: string): Promise<void> {
+  async dispatchTestTrigger(
+    deliveryKey: string,
+    conversation?: string,
+    source = "e2e.discord",
+  ): Promise<void> {
     const response = await fetch(`${this.requireProxy().origin}/test/trigger`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         organizationId: "hub-e2e",
         projectId: PROJECT_ID,
-        source: "e2e.discord",
+        source,
         deliveryId: deliveryKey,
         payload: conversation === undefined ? {} : { conversation },
       }),
@@ -1610,6 +1801,7 @@ export class HubE2E {
                     HUB_E2E_ACP_RECORD_FILE: this.acpRecordFile,
                     HUB_E2E_COMPLETE_GATE: this.completionGate,
                     HUB_E2E_COMPLETION_JOBS: this.completionJobs,
+                    HUB_E2E_MCP_SDK: packagesRoot,
                   },
                 },
               },
@@ -1673,7 +1865,7 @@ export class HubE2E {
     return row.rows[0]!.id;
   }
 
-  private async executionForTestTriggerDelivery(deliveryId: string): Promise<string> {
+  async executionForTestTriggerDelivery(deliveryId: string): Promise<string> {
     await this.observe(async () => {
       const row = await this.requirePool().query<{ id: string }>(
         `select distinct ae.id
@@ -1812,7 +2004,12 @@ export class HubE2E {
       .filter((child): child is ManagedChild => child !== undefined)
       .map((child) => `${child.name} (${child.logFile}):\n${child.output.slice(-30).join("")}`)
       .join("\n");
-    return `${processLogs}\nproxy:\n${this.proxy?.evidence() ?? "not started"}`;
+    const daemon = (this.source?.daemonLog() ?? "not started")
+      .split("\n")
+      .filter((line) => /elicit|permission|mcp|agent_create|agent a|error|warn/i.test(line))
+      .slice(-40)
+      .join("\n");
+    return `${processLogs}\ndaemon:\n${daemon}\nproxy:\n${this.proxy?.evidence() ?? "not started"}`;
   }
 
   private requireProxy(): HubFaultProxy {

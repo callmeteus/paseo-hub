@@ -49,6 +49,7 @@ import { createWebhookProvider } from "./triggers/webhook/provider.js";
 import { receiveAutomationWebhook } from "./triggers/webhook/receive.js";
 import { createTriggerPublicCapability } from "./triggers/public-operations.js";
 import { DaemonRegistration } from "./daemons/registration.js";
+import { connectElicitationCards, handleElicitationRequest } from "./mcp/elicitation/index.js";
 import { CliAuthorizations } from "./cli-authorizations/index.js";
 import type { BrowserOrganizationAccess } from "./auth/browser-organization-access.js";
 import { createPublicApi, type PublicApi, type PublicApiComposition } from "./public-api/index.js";
@@ -139,6 +140,12 @@ export function createHubApplication(options: HubRuntimeOptions): HubApplication
     options.database === null
       ? null
       : new ActiveDaemonRegistry(options.database, options.daemonClock);
+  // MCP confirmations a Hub execution is blocked on are drawn in the
+  // conversation that started the run, not on the daemon.
+  connectElicitationCards(options.database ?? undefined);
+  daemons?.onElicitation((daemon, request) =>
+    handleElicitationRequest({ ...request, daemonId: daemon.id }),
+  );
   const connectionForDaemon = (daemonId: string) =>
     options.daemonConnectionForId?.(daemonId) ?? daemons?.connection(daemonId);
   const agentValidator = createAgentValidator(daemons, connectionForDaemon);

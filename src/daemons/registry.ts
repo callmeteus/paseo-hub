@@ -18,6 +18,9 @@ import {
   HubExecutionOutboundSchema,
   HubDaemonHelloSchema,
   HubDaemonServerInfoEnvelopeSchema,
+  HubMcpElicitationRequestEnvelopeSchema,
+  type HubMcpElicitationAction,
+  type HubMcpElicitationRequest,
 } from "../hub/protocol.js";
 import { type DaemonConnection } from "./protocol.js";
 import type { HubProviderSnapshot } from "../hub/protocol.js";
@@ -65,6 +68,15 @@ export type DaemonSessionProtocol = "legacy" | "session-v1";
 const DAEMON_SESSION_PROTOCOL_HEADER = "x-paseo-session-protocol";
 const DAEMON_SESSION_PROTOCOL_VERSION = "1";
 
+/**
+ * Answers one MCP confirmation a daemon forwarded. Resolving accepts or
+ * declines; throwing also declines, so the MCP call never hangs.
+ */
+export type DaemonElicitationHandler = (
+  daemon: DaemonRecord,
+  request: HubMcpElicitationRequest,
+) => Promise<{ action: HubMcpElicitationAction; content?: Record<string, unknown> }>;
+
 type DaemonConnectedHandler = (daemon: DaemonRecord) => void | Promise<void>;
 type DaemonRevokedHandler = (daemon: DaemonRecord) => void | Promise<void>;
 
@@ -75,12 +87,18 @@ export class ActiveDaemonRegistry {
   private readonly revokedHandlers = new Set<DaemonRevokedHandler>();
   private readonly presenceWrites = new Set<Promise<void>>();
   private generation = 0;
+  private elicitationHandler: DaemonElicitationHandler | undefined;
 
   constructor(
     private readonly database: Pick<Database, "setDaemonPresence" | "touchDaemon">,
     private readonly clock: DaemonClock = systemDaemonClock,
     private readonly failureLogger: Pick<Logger, "warn" | "error"> = defaultLogger,
   ) {}
+
+  /** Installs the MCP confirmation handler. Without it the daemon's ask is declined. */
+  onElicitation(handler: DaemonElicitationHandler | undefined): void {
+    this.elicitationHandler = handler;
+  }
 
   accept(
     daemon: DaemonRecord,
@@ -315,6 +333,11 @@ export class ActiveDaemonRegistry {
       );
       return;
     }
+    const elicitation = HubMcpElicitationRequestEnvelopeSchema.safeParse(value);
+    if (elicitation.success) {
+      void this.answerElicitation(active, elicitation.data.message.payload);
+      return;
+    }
     const envelope = HubExecutionOutboundSchema.safeParse(value);
     if (!envelope.success) return;
     const message = envelope.data.message;
@@ -326,6 +349,41 @@ export class ActiveDaemonRegistry {
       return this.receiveProviderSnapshot(active, providerSnapshot.data);
     const providerRefresh = RefreshProvidersSnapshotResponseSchema.safeParse(message);
     if (providerRefresh.success) return this.receiveProviderRefresh(active, providerRefresh.data);
+  }
+
+  /**
+   * Runs the confirmation handler and always answers the daemon.
+   *
+   * A handler that throws, an unknown agent, and no handler at all all decline:
+   * the MCP call must end with a clear refusal instead of a silent hang.
+   */
+  private async answerElicitation(
+    active: ActiveSocket,
+    request: HubMcpElicitationRequest,
+  ): Promise<void> {
+    let answer: { action: HubMcpElicitationAction; content?: Record<string, unknown> } = {
+      action: "decline",
+    };
+    try {
+      if (this.elicitationHandler !== undefined) {
+        answer = await this.elicitationHandler(active.daemon, request);
+      }
+    } catch (error) {
+      this.report(error, "daemon.elicitation.handler", active.daemon.id);
+    }
+    if (this.active.get(active.daemon.id)?.generation !== active.generation) return;
+    if (active.socket.readyState !== WebSocket.OPEN) return;
+    active.socket.send(
+      JSON.stringify({
+        type: "session",
+        message: {
+          type: "hub.mcp.elicitation.response",
+          requestId: request.requestId,
+          action: answer.action,
+          ...(answer.content === undefined ? {} : { content: answer.content }),
+        },
+      }),
+    );
   }
 
   private acceptServerInfo(
