@@ -67,6 +67,9 @@ export const FIXTURE_SLACK_SOCKET_CREDENTIALS = {
  * production; only Slack's side of the internet is local. */
 export class BrowserSlackSocketFixture {
   private fixture: Awaited<ReturnType<typeof startSlackSocketFixture>> | undefined;
+  /** One Slack message per delivered event id: a retry reuses its timestamp, a new one does not. */
+  private readonly messageTimestamps = new Map<string, string>();
+  private nextMessage = 0;
 
   constructor(private readonly scenario: BrowserProviderScenario = "connected") {}
 
@@ -90,9 +93,27 @@ export class BrowserSlackSocketFixture {
     return createSlackSocketInstallationVerifier({ apiBaseUrl: this.apiBaseUrl });
   }
 
+  /**
+   * The message timestamp of one delivery.
+   *
+   * Slack gives every message its own `ts` in a channel, and a retried event keeps it. The
+   * receipt identity is that message, so two event ids must not share one timestamp.
+   *
+   * @param eventId - Event id the fixture delivers
+   * @returns The stable timestamp for that delivery
+   */
+  private messageTimestamp(eventId: string): string {
+    const existing = this.messageTimestamps.get(eventId);
+    if (existing !== undefined) return existing;
+    const ts = `1700000000.${String(100 + this.nextMessage++).padStart(6, "0")}`;
+    this.messageTimestamps.set(eventId, ts);
+    return ts;
+  }
+
   async deliverMention(eventId: string): Promise<void> {
     if (this.fixture === undefined) throw new Error("Slack fixture is not running");
     const envelopeId = `envelope-${eventId}`;
+    const ts = this.messageTimestamp(eventId);
     this.fixture.send({
       type: "events_api",
       envelope_id: envelopeId,
@@ -107,8 +128,8 @@ export class BrowserSlackSocketFixture {
           user: "U1",
           channel: "C1",
           text: "<@B1> socket delivery",
-          ts: "1700000000.000100",
-          event_ts: "1700000000.000100",
+          ts,
+          event_ts: ts,
         },
       },
     });
