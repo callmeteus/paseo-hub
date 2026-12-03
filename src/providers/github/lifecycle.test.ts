@@ -331,6 +331,7 @@ class GitHubTransport {
       id: 42,
       account: { id: 1, login: this.login, type: "Organization" },
     }),
+    getInstallationAppSlug: async () => "paseo",
     createInstallationOctokit: async () => this.octokit,
     getInstallationToken: async () => "token",
     mintInstallationToken: async () => ({ token: "token", expiresAt: Date.now() + 3600000 }),

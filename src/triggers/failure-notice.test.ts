@@ -43,6 +43,56 @@ it("uses the UTC month and next first for the execution limit", async () => {
   );
 });
 
+it("says which repository could not be reached when a provider call fails", async () => {
+  const reason = JSON.stringify({
+    error: "integration_request",
+    provider: "github",
+    operation: "github.installation_token.mint",
+    status: 422,
+    message: "There is at least one repository that does not exist or is not accessible",
+    repositories: ["even7hq/luckymaker"],
+  });
+  assert.equal(
+    await agentFailureNotice(reason, "org-1", async () => {
+      throw new Error("should not need a billing URL");
+    }),
+    "I could not get GitHub access for even7hq/luckymaker (HTTP 422). Nobody needs to repeat the request: tell whoever looks after the Hub.",
+  );
+  assert.equal(
+    await agentFailureNotice(
+      reason,
+      "org-1",
+      async () => {
+        throw new Error("should not need a billing URL");
+      },
+      { locale: "pt-BR" },
+    ),
+    "Não consegui acesso ao GitHub para o repositório even7hq/luckymaker (HTTP 422). Ninguém precisa repetir o pedido: avise quem cuida do Hub.",
+  );
+});
+
+it("names the run's repositories when the failure is not scoped to one", async () => {
+  const reason = JSON.stringify({
+    error: "integration_request",
+    provider: "github",
+    operation: "github.app_bot_identity.read",
+    status: 404,
+    message: "Not Found",
+    repositories: ["even7hq/a", "even7hq/b"],
+  });
+  assert.equal(
+    await agentFailureNotice(
+      reason,
+      "org-1",
+      async () => {
+        throw new Error("should not need a billing URL");
+      },
+      { locale: "pt-BR" },
+    ),
+    "Não consegui acesso ao GitHub para os repositórios deste pedido (HTTP 404). Ninguém precisa repetir o pedido: avise quem cuida do Hub.",
+  );
+});
+
 it("keeps other entitlement denials on the existing error path", async () => {
   const reason = JSON.stringify({
     error: "entitlement_denied",

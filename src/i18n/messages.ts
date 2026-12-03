@@ -34,6 +34,8 @@ export interface MessageCatalog {
   "failure.mcpUnsetEnv": (params: MessageParams) => string;
   "failure.mcpHeader": (params: MessageParams) => string;
   "failure.mcpUnsupported": (params: MessageParams) => string;
+  "failure.githubRepositoryAccess": (params: MessageParams) => string;
+  "failure.githubAccess": (params: MessageParams) => string;
   "outbound.tooLong": (params: MessageParams) => string;
   "outbound.tooManyParagraphs": (params: MessageParams) => string;
   "outbound.narration": (params: MessageParams) => string;
@@ -121,6 +123,10 @@ export const en: MessageCatalog = {
     `I could not start: the tool server \`${text(params, "server")}\` has a value the Hub cannot resolve. Nobody needs to repeat the request: tell whoever looks after that server.`,
   "failure.mcpUnsupported": (params) =>
     `I could not start: this machine cannot check the tool server \`${text(params, "server")}\`. Nobody needs to repeat the request: tell whoever looks after that machine.`,
+  "failure.githubRepositoryAccess": (params) =>
+    `I could not get GitHub access for ${text(params, "repository")}${text(params, "status")}. Nobody needs to repeat the request: tell whoever looks after the Hub.`,
+  "failure.githubAccess": (params) =>
+    `I could not get GitHub access for this run's repositories${text(params, "status")}. Nobody needs to repeat the request: tell whoever looks after the Hub.`,
   "outbound.tooLong": (params) =>
     `Your reply is too long (${text(params, "chars")} characters). Rewrite it in English, directly, in at most ${text(params, "max")} characters.`,
   "outbound.tooManyParagraphs": (params) =>
@@ -207,6 +213,10 @@ export const ptBR: MessageCatalog = {
     `Não consegui começar: o servidor de ferramentas \`${text(params, "server")}\` tem um valor que o Hub não consegue resolver. Ninguém precisa repetir o pedido: avise quem cuida do servidor.`,
   "failure.mcpUnsupported": (params) =>
     `Não consegui começar: esta máquina não confere o servidor de ferramentas \`${text(params, "server")}\`. Ninguém precisa repetir o pedido: avise quem cuida da máquina.`,
+  "failure.githubRepositoryAccess": (params) =>
+    `Não consegui acesso ao GitHub para o repositório ${text(params, "repository")}${text(params, "status")}. Ninguém precisa repetir o pedido: avise quem cuida do Hub.`,
+  "failure.githubAccess": (params) =>
+    `Não consegui acesso ao GitHub para os repositórios deste pedido${text(params, "status")}. Ninguém precisa repetir o pedido: avise quem cuida do Hub.`,
   "outbound.tooLong": (params) =>
     `Resposta longa demais (${text(params, "chars")} caracteres). Reescreva em português, direto, com no máximo ${text(params, "max")} caracteres.`,
   "outbound.tooManyParagraphs": (params) =>
@@ -293,6 +303,8 @@ export const MESSAGE_KEYS: readonly MessageKey[] = [
   "failure.mcpUnsetEnv",
   "failure.mcpHeader",
   "failure.mcpUnsupported",
+  "failure.githubRepositoryAccess",
+  "failure.githubAccess",
   "outbound.tooLong",
   "outbound.tooManyParagraphs",
   "outbound.narration",

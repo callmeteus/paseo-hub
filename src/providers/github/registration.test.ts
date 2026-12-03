@@ -16,6 +16,7 @@ import type { ProjectRecord, StartConnectionAttemptInput } from "../../db/types.
 import type { GitHubConnectionClient } from "./client.js";
 import { EmbeddedConnectionHandoff } from "../../connections/app-handoff.js";
 import { createGitHubRegistration } from "./index.js";
+import { IntegrationRequestFailure } from "../../failures/integration-request.js";
 import type { GitHubConfigurationProvider } from "../../configuration/github-sync.js";
 import { configurationBundleFixture } from "../../test-utils/configuration-bundle.js";
 
@@ -161,6 +162,7 @@ describe("GitHub registration", () => {
       },
       appAuth: {
         getInstallation: () => Promise.resolve(undefined),
+        getInstallationAppSlug: () => Promise.resolve("paseo"),
         getInstallationToken: () => Promise.resolve("token"),
         mintInstallationToken: () =>
           Promise.resolve({ token: "token", expiresAt: Date.now() + 3600_000 }),
@@ -251,6 +253,7 @@ describe("GitHub registration", () => {
       configuration: githubConfiguration(),
       appAuth: {
         getInstallation: () => Promise.resolve(undefined),
+        getInstallationAppSlug: () => Promise.resolve("paseo"),
         getInstallationToken: () => Promise.reject(new Error("unused")),
         mintInstallationToken: (installationId) => {
           installations.push(installationId);
@@ -308,6 +311,7 @@ describe("GitHub registration", () => {
     const requests: unknown[] = [];
     const revoked: string[] = [];
     const identityTokens: string[] = [];
+    const identitySlugs: string[] = [];
     let identityLookups = 0;
     let identityFailure: Error | undefined;
     const registration = createGitHubRegistration({
@@ -318,6 +322,9 @@ describe("GitHub registration", () => {
       configuration: githubConfiguration(),
       appAuth: {
         getInstallation: () => Promise.resolve(undefined),
+        // The installation's own slug wins over the configured one, so a stale
+        // GITHUB_APP_SLUG cannot point the bot lookup at a non-existent user.
+        getInstallationAppSlug: () => Promise.resolve("e7-paseo"),
         getInstallationToken: () => Promise.resolve("token"),
         mintInstallationToken: () =>
           Promise.resolve({ token: "token", expiresAt: Date.now() + 3600_000 }),
@@ -325,9 +332,10 @@ describe("GitHub registration", () => {
           requests.push(input);
           return Promise.resolve({ token: "scoped-token", expiresAt: Date.now() + 3_600_000 });
         },
-        getAppBotIdentity: (_appSlug, token) => {
+        getAppBotIdentity: (appSlug, token) => {
           identityLookups += 1;
           identityTokens.push(token);
+          identitySlugs.push(appSlug);
           if (identityFailure !== undefined) return Promise.reject(identityFailure);
           return Promise.resolve({ id: 123, login: "paseo[bot]" });
         },
@@ -368,6 +376,7 @@ describe("GitHub registration", () => {
     });
     assert.equal(identityLookups, 1);
     assert.deepEqual(identityTokens, ["scoped-token"]);
+    assert.deepEqual(identitySlugs, ["e7-paseo"]);
 
     await assert.rejects(
       () =>
@@ -395,7 +404,7 @@ describe("GitHub registration", () => {
       permissions: { contents: "read" },
     });
 
-    identityFailure = new Error("identity unavailable");
+    identityFailure = Object.assign(new Error("Not Found"), { status: 404 });
     await assert.rejects(
       () =>
         authority.mint({
@@ -404,7 +413,12 @@ describe("GitHub registration", () => {
           repositories: ["getpaseo/hub"],
           permissions: { contents: "read" },
         }),
-      /identity unavailable/u,
+      (error: unknown) =>
+        error instanceof IntegrationRequestFailure &&
+        error.detail.operation === "github.app_bot_identity.read" &&
+        error.detail.status === 404 &&
+        error.detail.message === "Not Found" &&
+        error.detail.repositories?.length === 1,
     );
     assert.deepEqual(revoked, ["scoped-token"]);
 
@@ -714,6 +728,7 @@ function testProject(id: string, organizationId: string): ProjectRecord {
 function githubAuth() {
   return {
     getInstallation: () => Promise.resolve(undefined),
+    getInstallationAppSlug: () => Promise.resolve("paseo"),
     getInstallationToken: () => Promise.resolve("token"),
     mintInstallationToken: () =>
       Promise.resolve({ token: "token", expiresAt: Date.now() + 3600_000 }),

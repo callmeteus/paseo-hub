@@ -6,6 +6,10 @@ import { ENROLLMENT_LIFETIME_MS } from "./registration.js";
 import { HubHarness } from "./test-utils/hub-harness.js";
 import { currentProjectConfigurationFiles } from "../test-utils/current-project-configuration.js";
 import { promptDeliveredToAgent } from "./unattended-execution.js";
+import {
+  IntegrationRequestFailure,
+  readIntegrationRequestFailureReason,
+} from "../failures/integration-request.js";
 
 describe("daemon enrollment and execution", () => {
   let hub: HubHarness;
@@ -624,6 +628,65 @@ describe("daemon enrollment and execution", () => {
 
     assert.equal(await hub.completeExecution(handedOff.execution.id), 200);
     assert.deepEqual(hub.authorityRevokedTokens(), ["durable-scoped-token-1"]);
+  });
+
+  it("keeps the provider status, message and operation of a failed GitHub preparation", async () => {
+    await hub.connectDaemon();
+    hub.failAuthorityMint(
+      new IntegrationRequestFailure({
+        provider: "github",
+        operation: "github.app_bot_identity.read",
+        status: 404,
+        message: "Not Found",
+        repositories: ["getpaseo/paseo"],
+      }),
+    );
+
+    const pending = hub.waitForPendingExecution();
+    await assert.rejects(
+      () =>
+        hub.beginDispatch({
+          github: {
+            connection: "getpaseo-github",
+            repositories: ["getpaseo/paseo"],
+            permissions: { contents: "write" },
+            durationMs: 60 * 60 * 1000,
+          },
+        }),
+      (error: unknown) => {
+        if (!(error instanceof DaemonDispatchFailure)) return false;
+        const detail = readIntegrationRequestFailureReason(error.reason);
+        return (
+          detail?.operation === "github.app_bot_identity.read" &&
+          detail.status === 404 &&
+          detail.message === "Not Found" &&
+          detail.repositories?.[0] === "getpaseo/paseo" &&
+          error.status === 404 &&
+          error.diagnostic?.["operation"] === "github.app_bot_identity.read" &&
+          error.diagnostic?.["status"] === 404 &&
+          error.diagnostic?.["message"] === "Not Found" &&
+          error.diagnostic?.["provider"] === "github"
+        );
+      },
+    );
+
+    const execution = await hub.execution((await pending).id);
+    const result = execution.result;
+    const reason = isRecord(result) && typeof result["reason"] === "string" ? result["reason"] : "";
+    assert.deepEqual(
+      { status: execution.status, reason: readIntegrationRequestFailureReason(reason) },
+      {
+        status: "failed",
+        reason: {
+          provider: "github",
+          operation: "github.app_bot_identity.read",
+          status: 404,
+          message: "Not Found",
+          repositories: ["getpaseo/paseo"],
+        },
+      },
+    );
+    assert.equal(hub.createdAgentCount(), 0);
   });
 
   it("keeps scoped credentials until all requests steering the active agent finish", async () => {

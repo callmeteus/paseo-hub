@@ -54,6 +54,10 @@ export class GitHubProviderPort implements GitHubAuth {
     return Promise.reject(new Error("unused"));
   }
 
+  getInstallationAppSlug(): Promise<string | undefined> {
+    return Promise.resolve("paseo");
+  }
+
   revokeInstallationToken(): Promise<void> {
     return Promise.resolve();
   }

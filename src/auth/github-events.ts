@@ -38,6 +38,7 @@ export const GitHubInstallationSchema = z
         login: z.string(),
       })
       .passthrough(),
+    app_slug: z.string().min(1).optional(),
   })
   .passthrough();
 

@@ -2,6 +2,10 @@ import { createGitHubLifecycle } from "./lifecycle.js";
 import { createHash } from "node:crypto";
 import type { AuthServer } from "../../auth/server.js";
 import { createGitHubAuth, repositoryNamesForAccount, type GitHubAuth } from "../../auth/github.js";
+import {
+  IntegrationRequestFailure,
+  integrationFailureDetail,
+} from "../../failures/integration-request.js";
 import { DatabaseUnavailableError } from "../../db/errors.js";
 import type { Database, GitHubConnectionRecord } from "../../db/types.js";
 import { logger } from "../../logger.js";
@@ -234,14 +238,47 @@ export function createGitHubRegistration(
             throw new Error(`github connection is unavailable: ${input.connectionSlug}`);
           }
           repositoryNamesForAccount(input.repositories, selectedConnection.accountLogin);
-          const token = await appAuth.mintInstallationAccessToken({
-            installationId: selectedConnection.installationId,
-            accountLogin: selectedConnection.accountLogin,
-            repositories: input.repositories,
-            permissions: input.permissions,
-          });
+          // The bot login is `<app slug>[bot]`, and the slug comes from the installation
+          // GitHub reports, not from a configured value that can drift from the App.
+          const appSlug = await appAuth
+            .getInstallationAppSlug(selectedConnection.installationId)
+            .catch((error: unknown) => {
+              throw new IntegrationRequestFailure(
+                integrationFailureDetail("github", "github.installation.read", error, {
+                  repositories: input.repositories,
+                }),
+                { cause: error },
+              );
+            });
+          if (appSlug === undefined) {
+            throw new IntegrationRequestFailure(
+              {
+                provider: "github",
+                operation: "github.installation.read",
+                status: 404,
+                message: "installation not found",
+                repositories: [...input.repositories],
+              },
+              { cause: new Error("installation not found") },
+            );
+          }
+          const token = await appAuth
+            .mintInstallationAccessToken({
+              installationId: selectedConnection.installationId,
+              accountLogin: selectedConnection.accountLogin,
+              repositories: input.repositories,
+              permissions: input.permissions,
+            })
+            .catch((error: unknown) => {
+              throw new IntegrationRequestFailure(
+                integrationFailureDetail("github", "github.installation_token.mint", error, {
+                  repositories: input.repositories,
+                }),
+                { cause: error },
+              );
+            });
           try {
-            const bot = await appAuth.getAppBotIdentity(configuration.appSlug, token.token);
+            const bot = await appAuth.getAppBotIdentity(appSlug, token.token);
             return {
               token: token.token,
               expiresAt: token.expiresAt,
@@ -249,8 +286,13 @@ export function createGitHubRegistration(
               botLogin: bot.login,
             };
           } catch (error) {
-            await appAuth.revokeInstallationToken(token.token);
-            throw error;
+            await appAuth.revokeInstallationToken(token.token).catch(() => undefined);
+            throw new IntegrationRequestFailure(
+              integrationFailureDetail("github", "github.app_bot_identity.read", error, {
+                repositories: input.repositories,
+              }),
+              { cause: error },
+            );
           }
         },
         revoke: (token) => appAuth.revokeInstallationToken(token),

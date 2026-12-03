@@ -28,6 +28,11 @@ import {
 import { logger as defaultLogger } from "../logger.js";
 import { MAX_EXPLICIT_AGENT_TITLE_CHARS } from "@getpaseo/protocol/agent-title-limits";
 import { reportFailure } from "../failures/index.js";
+import {
+  IntegrationRequestFailure,
+  integrationRequestDiagnostic,
+  integrationRequestFailureReason,
+} from "../failures/integration-request.js";
 import { projectSlackAgentTimeline } from "../triggers/slack/agent-surface.js";
 import { executionFeatureValues, type TriggerProvider } from "../triggers/index.js";
 import { formatRemaining, message } from "../i18n/messages.js";
@@ -128,15 +133,20 @@ export interface DaemonDispatchLifecycleOptions {
 
 export class DaemonDispatchFailure extends Error {
   readonly code: string;
+  readonly status: number | undefined;
+  /** Facts about the cause that belong in the failure log, never in the conversation. */
+  readonly diagnostic: Record<string, unknown> | undefined;
 
   constructor(
     readonly reason: string,
-    options?: { cause?: unknown },
+    options?: { cause?: unknown; status?: number; diagnostic?: Record<string, unknown> },
   ) {
     super(`daemon dispatch failed: ${reason}`);
     this.name = "DaemonDispatchFailure";
     this.code = reason;
     this.cause = options?.cause;
+    this.status = options?.status;
+    this.diagnostic = options?.diagnostic;
   }
 }
 
@@ -1659,7 +1669,13 @@ export class DaemonDispatchLifecycle {
       return;
     }
 
-    this.report(failure, "daemon.dispatch", fields);
+    // A provider cause is not a plain Error message: the log carries its operation, status and
+    // message explicitly, because the serialized Error alone drops them.
+    this.report(
+      failure,
+      "daemon.dispatch",
+      failure.diagnostic === undefined ? fields : { ...fields, ...failure.diagnostic },
+    );
   }
 
   private report(
@@ -2260,6 +2276,13 @@ function toDaemonDispatchFailure(error: unknown): DaemonDispatchFailure {
 }
 
 function toDispatchPreparationFailure(error: unknown): DaemonDispatchFailure {
+  if (error instanceof IntegrationRequestFailure) {
+    return new DaemonDispatchFailure(integrationRequestFailureReason(error.detail), {
+      cause: error,
+      ...(error.detail.status === undefined ? {} : { status: error.detail.status }),
+      diagnostic: integrationRequestDiagnostic(error.detail),
+    });
+  }
   const candidate =
     typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
       ? error.code

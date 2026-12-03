@@ -1,5 +1,9 @@
 import { decodeEntitlementDenialFailureReason } from "../entitlements/denial.js";
 import type { Database } from "../db/types.js";
+import {
+  readIntegrationRequestFailureReason,
+  type IntegrationRequestFailureDetail,
+} from "../failures/integration-request.js";
 import { message, type MessageKey } from "../i18n/messages.js";
 import { readMcpPreflightReason, type McpPreflightFailure } from "../mcp/schema.js";
 
@@ -54,6 +58,26 @@ function mcpPreflightNotice(failure: McpPreflightFailure, locale: string | undef
   return message(locale, "failure.mcpUnreachable", { server: failure.server });
 }
 
+/**
+ * The sentence a person reads when a provider call failed while the run was being prepared.
+ *
+ * The reason string already carries the provider, the operation and the status, so the
+ * notice can say what was inaccessible instead of "a problem".
+ */
+function integrationRequestNotice(
+  failure: IntegrationRequestFailureDetail,
+  locale: string | undefined,
+): string {
+  const status = failure.status === undefined ? "" : ` (HTTP ${String(failure.status)})`;
+  const repository =
+    failure.repositories !== undefined && failure.repositories.length === 1
+      ? failure.repositories[0]
+      : undefined;
+  return repository === undefined
+    ? message(locale, "failure.githubAccess", { status })
+    : message(locale, "failure.githubRepositoryAccess", { repository, status });
+}
+
 function agentFailureMessageKey(reason: string): MessageKey {
   if (TIMEOUT_FAILURE_REASONS.has(reason)) return TIMEOUT_NOTICE;
   if (IDLE_FAILURE_REASONS.has(reason)) return IDLE_NOTICE;
@@ -76,6 +100,8 @@ export async function agentFailureNotice(
   billingUrlForOrganization: (organizationId: string) => Promise<string>,
   options: { now?: Date; locale?: string | undefined } = {},
 ): Promise<string> {
+  const integration = readIntegrationRequestFailureReason(reason);
+  if (integration !== undefined) return integrationRequestNotice(integration, options.locale);
   const preflight = readMcpPreflightReason(reason);
   if (preflight !== undefined) return mcpPreflightNotice(preflight, options.locale);
   if (!isExecutionLimitDenial(reason))
