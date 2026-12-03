@@ -26,6 +26,8 @@ const slackTarget = {
 };
 
 function execution(overrides: Partial<AgentExecutionRecord> = {}): AgentExecutionRecord {
+  // The fixture only fills the fields this service reads.
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return {
     id: "exec-1",
     status: "running",
@@ -308,7 +310,7 @@ describe("elicitation cards", () => {
     bindElicitationCards("slack", posterStub());
     connectElicitationCards({
       findAgentExecutionByDaemonAgent: async () =>
-        execution({ outputContext: { provider: "discord" } as never }),
+        execution({ outputContext: { provider: "discord" } }),
     });
     await expect(
       handleElicitationRequest({

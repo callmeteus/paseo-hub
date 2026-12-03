@@ -19,7 +19,12 @@ class PhaseFiveAgent {
 
   async newSession(params) {
     this.cwd = params.cwd;
-    this.hubMcp = withTransportConfig(params.mcpServers?.find((server) => server.name === "hub"));
+    // The daemon offers MCP servers when the session opens. A later prompt
+    // does not repeat them, so the confirmation call has to use this list.
+    this.sessionMcpServers = params.mcpServers ?? [];
+    this.hubMcp = withTransportConfig(
+      this.sessionMcpServers.find((server) => server.name === "hub"),
+    );
     return {
       sessionId: crypto.randomUUID(),
       modes: {
@@ -59,9 +64,20 @@ class PhaseFiveAgent {
     let duplicateRejected = null;
     let elicitation = null;
     if (service === "mcp-elicitation") {
+      // A real agent records the tool call before the server asks for
+      // confirmation. The Hub card uses that name.
+      await this.connection.sessionUpdate({
+        sessionId: params.sessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "confirm-1",
+          title: "confirm",
+          status: "pending",
+        },
+      });
       // The daemon hands ACP a shim per MCP server. Start it like a real agent
       // would and call the tool that asks the person for confirmation.
-      elicitation = await callElicitingTool(params.mcpServers, "confirm");
+      elicitation = await callElicitingTool(this.sessionMcpServers, "confirm");
     }
     if (service === "mcp-capability" && this.hubMcp) {
       await initializeMcp(this.hubMcp);

@@ -8,6 +8,10 @@ import {
 } from "./elicitation.js";
 import type { SlackBotClient } from "./client.js";
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 const slackTarget = {
   provider: "slack" as const,
   organizationId: "org-1",
@@ -28,9 +32,15 @@ describe("Slack elicitation cards", () => {
       blocks.map((block) => block["type"]),
       ["section", "actions"],
     );
-    const actions = blocks[1] as { elements: Array<Record<string, unknown>> };
+    const actions = blocks[1];
+    assert.ok(isRecord(actions));
+    const elements = actions["elements"];
+    assert.ok(Array.isArray(elements));
     assert.deepEqual(
-      actions.elements.map((element) => [element["action_id"], element["text"], element["value"]]),
+      elements.map((element) => {
+        assert.ok(isRecord(element));
+        return [element["action_id"], element["text"], element["value"]];
+      }),
       [
         ["paseo_elicit_allow", { type: "plain_text", text: "Liberar" }, "req-1"],
         ["paseo_elicit_decline", { type: "plain_text", text: "Recusar" }, "req-1"],
@@ -63,6 +73,7 @@ describe("Slack elicitation cards", () => {
 
   it("posts with the thread and returns the message id to edit later", async () => {
     const calls: Array<Record<string, unknown>> = [];
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
     const client = {
       sendMessage: (input: Record<string, unknown>) => {
         calls.push(input);
@@ -84,6 +95,7 @@ describe("Slack elicitation cards", () => {
   });
 
   it("answers a click with no card when the update fails, instead of throwing", async () => {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
     const poster = slackElicitationPoster({
       updateMessage: () => Promise.resolve({ ok: false, error: "cant_update_message" }),
     } as unknown as SlackBotClient);

@@ -130,6 +130,38 @@ async function handleUpdate(
   return new Response("OK", { status: 200 });
 }
 
+/**
+ * A confirmation button answers the MCP call. It is not a run of its own.
+ *
+ * @returns Whether this tap was an elicitation answer
+ */
+async function acknowledgeElicitationTap(
+  callback: NonNullable<TelegramUpdate["callback_query"]>,
+  options: CreateTelegramSourceOptions,
+): Promise<boolean> {
+  if (callback.data === undefined || options.settleElicitation === undefined) return false;
+  const elicitation = telegramElicitationAction(callback.data);
+  if (elicitation === undefined) return false;
+  await options.api.answerCallbackQuery(callback.id).catch((error: unknown) => {
+    reportCodeFailure(error, "telegram.elicitation_ack", `callback ${callback.id}`);
+  });
+  const username = callback.from.username;
+  await options.settleElicitation({
+    chatId: String(callback.message?.chat.id ?? callback.from.id),
+    messageId: callback.message?.message_id ?? 0,
+    requestId: elicitation.requestId,
+    decision: elicitation.decision,
+    actor:
+      username === undefined
+        ? { id: String(callback.from.id), firstName: callback.from.first_name }
+        : { id: String(callback.from.id), username },
+    ...(callback.from.language_code === undefined
+      ? {}
+      : { languageCode: callback.from.language_code }),
+  });
+  return true;
+}
+
 /** One button tap: acknowledge, enqueue the choice, then settle the card. */
 async function handleTelegramCallback(
   callback: NonNullable<TelegramUpdate["callback_query"]>,
@@ -137,27 +169,7 @@ async function handleTelegramCallback(
   options: CreateTelegramSourceOptions,
 ): Promise<void> {
   if (callback.data === undefined) return;
-  const elicitation = telegramElicitationAction(callback.data);
-  if (elicitation !== undefined && options.settleElicitation !== undefined) {
-    // A confirmation card answers an MCP call; the tap is not a run of its own.
-    await options.api.answerCallbackQuery(callback.id).catch((error: unknown) => {
-      reportCodeFailure(error, "telegram.elicitation_ack", `callback ${callback.id}`);
-    });
-    await options.settleElicitation({
-      chatId: String(callback.message?.chat.id ?? callback.from.id),
-      messageId: callback.message?.message_id ?? 0,
-      requestId: elicitation.requestId,
-      decision: elicitation.decision,
-      actor:
-        callback.from.username === undefined
-          ? { id: String(callback.from.id), firstName: callback.from.first_name }
-          : { id: String(callback.from.id), username: callback.from.username },
-      ...(callback.from.language_code === undefined
-        ? {}
-        : { languageCode: callback.from.language_code }),
-    });
-    return;
-  }
+  if (await acknowledgeElicitationTap(callback, options)) return;
   const choiceLabel = telegramChoiceLabelFromMarkup(callback.message?.reply_markup, callback.data);
   const arrival = telegramChoiceArrival({ label: choiceLabel, value: callback.data });
   // Acknowledging the tap is cosmetic. A stale or replayed callback id must not

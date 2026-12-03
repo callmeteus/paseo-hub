@@ -135,6 +135,14 @@ export function createHubRuntime(options: HubRuntimeOptions): HubRuntime {
   return createHubApplication(options).hub;
 }
 
+/** Draws MCP confirmations in the conversation that started the run. */
+function attachElicitation(database: Database | null, daemons: ActiveDaemonRegistry | null): void {
+  connectElicitationCards(database ?? undefined);
+  daemons?.onElicitation((daemon, request) =>
+    handleElicitationRequest({ ...request, daemonId: daemon.id }),
+  );
+}
+
 export function createHubApplication(options: HubRuntimeOptions): HubApplication {
   const daemons =
     options.database === null
@@ -142,10 +150,7 @@ export function createHubApplication(options: HubRuntimeOptions): HubApplication
       : new ActiveDaemonRegistry(options.database, options.daemonClock);
   // MCP confirmations a Hub execution is blocked on are drawn in the
   // conversation that started the run, not on the daemon.
-  connectElicitationCards(options.database ?? undefined);
-  daemons?.onElicitation((daemon, request) =>
-    handleElicitationRequest({ ...request, daemonId: daemon.id }),
-  );
+  attachElicitation(options.database, daemons);
   const connectionForDaemon = (daemonId: string) =>
     options.daemonConnectionForId?.(daemonId) ?? daemons?.connection(daemonId);
   const agentValidator = createAgentValidator(daemons, connectionForDaemon);

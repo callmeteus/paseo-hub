@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Database, AgentExecutionRecord } from "../../db/types.js";
-import type { CompiledMcpServers } from "../schema.js";
+import { CompiledMcpServersSchema, type CompiledMcpServers } from "../schema.js";
 import type { HubMcpElicitationAction, HubMcpElicitationRequest } from "../../hub/protocol.js";
 import { logger } from "../../logger.js";
 import { message, type Locale } from "../../i18n/messages.js";
@@ -129,10 +129,17 @@ export function resetElicitationCardsForTests(): void {
   database = undefined;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function record(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
+  return isRecord(value) ? value : undefined;
+}
+
+function declaredMcpServers(launchIntent: unknown): CompiledMcpServers | undefined {
+  const parsed = CompiledMcpServersSchema.safeParse(record(record(launchIntent)?.["mcpServers"]));
+  return parsed.success ? parsed.data : undefined;
 }
 
 /**
@@ -169,9 +176,10 @@ export function readElicitationTarget(outputContext: unknown): ElicitationTarget
   if (context["provider"] === "telegram") {
     const chatId = context["chatId"];
     if (typeof chatId !== "string") return undefined;
+    const organizationId = context["organizationId"];
     return {
       provider: "telegram",
-      organizationId: String(context["organizationId"] ?? ""),
+      organizationId: typeof organizationId === "string" ? organizationId : "",
       chatId,
       ...(locale === undefined ? {} : { locale }),
     };
@@ -195,10 +203,7 @@ export function elicitationApprovers(input: {
   server: string;
   requester: { id: string; username?: string | undefined } | undefined;
 }): ElicitationApprovers {
-  const servers = record(record(input.launchIntent)?.["mcpServers"]) as
-    | CompiledMcpServers
-    | undefined;
-  const declared = servers?.[input.server];
+  const declared = declaredMcpServers(input.launchIntent)?.[input.server];
   const entries = declared?.elicitation?.approvers;
   if (entries !== undefined && entries.length > 0) return { entries: [...entries] };
   return { entries: input.requester === undefined ? [] : [input.requester.id] };
@@ -210,10 +215,8 @@ export function elicitationTimeoutSeconds(input: {
   server: string;
   daemonTimeoutMs: number;
 }): number {
-  const servers = record(record(input.launchIntent)?.["mcpServers"]) as
-    | CompiledMcpServers
-    | undefined;
-  const configured = servers?.[input.server]?.elicitation?.timeoutSeconds;
+  const configured = declaredMcpServers(input.launchIntent)?.[input.server]?.elicitation
+    ?.timeoutSeconds;
   const requested = configured ?? DEFAULT_ELICITATION_TIMEOUT_SECONDS;
   // Answer before the daemon gives up, so its own deadline is the last resort.
   const ceiling = Math.max(30, Math.floor(input.daemonTimeoutMs / 1000) - 30);
