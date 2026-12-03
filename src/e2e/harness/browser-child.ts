@@ -736,8 +736,8 @@ async function acceptSlackSocketCommand(
     const result = await fixtures.databaseRuntime.query<{ receipts: number; runs: number }>(
       `select count(distinct receipt.id)::integer receipts, count(run.id)::integer runs
        from provider_event_receipts receipt left join trigger_runs run
-       on run.provider_event_receipt_id = receipt.id where receipt.delivery_id = $1`,
-      [`slack-${message.eventId}`],
+       on run.provider_event_receipt_id = receipt.id where receipt.payload->>'id' = $1`,
+      [message.eventId],
     );
     process.send?.({ id: message.id, ok: true, data: result.rows[0] });
   } catch (error) {
