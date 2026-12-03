@@ -664,7 +664,8 @@ describe("daemon enrollment and execution", () => {
           error.status === 404 &&
           error.diagnostic?.["operation"] === "github.app_bot_identity.read" &&
           error.diagnostic?.["status"] === 404 &&
-          error.diagnostic?.["message"] === "Not Found"
+          error.diagnostic?.["message"] === "Not Found" &&
+          error.diagnostic?.["provider"] === "github"
         );
       },
     );

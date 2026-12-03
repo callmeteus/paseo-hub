@@ -1669,12 +1669,12 @@ export class DaemonDispatchLifecycle {
       return;
     }
 
-    // The cause is a provider error, so the log carries its status, message and operation
-    // explicitly; the serialized Error alone drops them.
+    // A provider cause is not a plain Error message: the log carries its operation, status and
+    // message explicitly, because the serialized Error alone drops them.
     this.report(
       failure,
       "daemon.dispatch",
-      failure.diagnostic === undefined ? fields : { ...fields, cause: failure.diagnostic },
+      failure.diagnostic === undefined ? fields : { ...fields, ...failure.diagnostic },
     );
   }
 
