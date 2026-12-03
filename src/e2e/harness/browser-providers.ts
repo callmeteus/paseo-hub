@@ -67,6 +67,10 @@ export class BrowserGitHubAuth implements GitHubAuth {
     return Promise.resolve(undefined);
   }
 
+  getInstallationAppSlug() {
+    return Promise.resolve("paseo");
+  }
+
   getInstallationToken(installationId: number) {
     return Promise.resolve(`installation-token-${installationId}`);
   }

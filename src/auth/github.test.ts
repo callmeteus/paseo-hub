@@ -122,6 +122,31 @@ describe("GitHub App authentication", () => {
     assert.deepEqual(cached, first);
     assert.deepEqual(requests, ["GET /users/paseo%5Bbot%5D"]);
   });
+
+  it("resolves the App slug from the installation and caches it", async () => {
+    const requests: string[] = [];
+    const auth = createGitHubAuth({
+      appId: "12345",
+      privateKey: testPrivateKey(),
+      fetch: async (input, init) => {
+        const request =
+          input instanceof Request && init === undefined ? input : new Request(input, init);
+        requests.push(`${request.method} ${new URL(request.url).pathname}`);
+        return Response.json({
+          id: 142,
+          account: { login: "acme" },
+          app_slug: "e7-paseo",
+        });
+      },
+    });
+
+    const first = await auth.getInstallationAppSlug(142);
+    const cached = await auth.getInstallationAppSlug(142);
+
+    assert.equal(first, "e7-paseo");
+    assert.equal(cached, first);
+    assert.deepEqual(requests, ["GET /app/installations/142"]);
+  });
 });
 
 function createGitHubAuthHarness(now: () => number) {

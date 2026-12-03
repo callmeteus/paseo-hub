@@ -232,6 +232,7 @@ export class HubHarness {
   private authorityTokenCount = 0;
   private issueAuthorityConnectionLease = false;
   private authorityMintPermanentlyUnresolved = false;
+  private authorityMintFailure: Error | undefined;
   private executionAuthority!: ExecutionAuthority;
 
   static async start(): Promise<HubHarness> {
@@ -1041,6 +1042,9 @@ export class HubHarness {
   }
   hangAuthorityMintPermanently(): void {
     this.authorityMintPermanentlyUnresolved = true;
+  }
+  failAuthorityMint(error: Error): void {
+    this.authorityMintFailure = error;
   }
   async waitForAuthorityMint(): Promise<void> {
     await waitFor(async () => this.authorityMints.length > 0);
@@ -1886,6 +1890,7 @@ export class HubHarness {
           if (this.authorityMintPermanentlyUnresolved) {
             await new Promise<never>(() => undefined);
           }
+          if (this.authorityMintFailure !== undefined) throw this.authorityMintFailure;
           this.authorityTokenCount += 1;
           return {
             token: `durable-scoped-token-${this.authorityTokenCount}`,

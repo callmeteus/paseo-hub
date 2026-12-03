@@ -33,6 +33,13 @@ const GitHubAppBotIdentitySchema = z.object({ id: z.number().int().positive(), l
 
 export interface GitHubAuth {
   getInstallation(installationId: number): Promise<GitHubInstallation | undefined>;
+  /**
+   * The App's own slug as GitHub reports it for this installation.
+   *
+   * The bot login (`<slug>[bot]`) is built from this value, so it never depends on a
+   * configured slug that can drift from the App GitHub actually has.
+   */
+  getInstallationAppSlug(installationId: number): Promise<string | undefined>;
   getInstallationToken(installationId: number): Promise<string>;
   mintInstallationToken(installationId: number): Promise<GitHubInstallationAccessToken>;
   mintInstallationAccessToken(input: {
@@ -55,6 +62,7 @@ interface CreateGitHubAuthOptions {
 
 export function createGitHubAuth(options: CreateGitHubAuthOptions): GitHubAuth {
   const installationTokenCache = new Map<number, InstallationTokenCacheEntry>();
+  const installationAppSlugCache = new Map<number, string>();
   const appBotIdentityCache = new Map<string, Promise<GitHubAppBotIdentity>>();
   const now = options.now ?? Date.now;
 
@@ -69,6 +77,16 @@ export function createGitHubAuth(options: CreateGitHubAuthOptions): GitHubAuth {
       if (hasHttpStatus(error, 404)) return undefined;
       throw error;
     }
+  }
+
+  async function getInstallationAppSlug(installationId: number): Promise<string | undefined> {
+    const cached = installationAppSlugCache.get(installationId);
+    if (cached !== undefined) return cached;
+    const installation = await getInstallation(installationId);
+    const slug = installation?.app_slug;
+    if (slug === undefined) return undefined;
+    installationAppSlugCache.set(installationId, slug);
+    return slug;
   }
 
   async function getInstallationToken(installationId: number): Promise<string> {
@@ -210,6 +228,7 @@ export function createGitHubAuth(options: CreateGitHubAuthOptions): GitHubAuth {
 
   return {
     getInstallation,
+    getInstallationAppSlug,
     getInstallationToken,
     mintInstallationToken,
     mintInstallationAccessToken,
