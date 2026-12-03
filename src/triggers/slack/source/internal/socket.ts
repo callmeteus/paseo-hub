@@ -290,6 +290,45 @@ export function createSlackSocketSource(options: SlackSocketSourceOptions): Slac
     socket.terminate();
   }
 
+  async function handleInteractive(
+    connection: OpenSlackSocketResult,
+    envelopeId: string,
+    payload: unknown,
+    bytes: number,
+  ): Promise<void> {
+    const signatureHash = createHash("sha256").update(envelopeId).digest("hex");
+    let settlement: (() => Promise<void>) | undefined;
+    try {
+      settlement = (
+        await intakeSlackInteraction(payload, signatureHash, handlers, {
+          appId: options.appId,
+          accept: (input) => options.accept(input),
+          ...(options.settlePlanDecision === undefined
+            ? {}
+            : { settlePlanDecision: options.settlePlanDecision }),
+          ...(options.recordFeedback === undefined
+            ? {}
+            : { recordFeedback: options.recordFeedback }),
+          ...(options.localeFor === undefined ? {} : { localeFor: options.localeFor }),
+          ...(options.settleElicitation === undefined
+            ? {}
+            : { settleElicitation: options.settleElicitation }),
+        })
+      ).settlement;
+    } catch (error) {
+      if (!(error instanceof SlackEventIntakeValidationError)) throw error;
+      reportInvalidFrame(bytes);
+    }
+    if (!stopped) await sendAck(connection.socket, envelopeId);
+    if (settlement !== undefined) {
+      try {
+        await settlement();
+      } catch (error) {
+        report(error, "slack.interaction.settle", "internal");
+      }
+    }
+  }
+
   async function handleFrame(
     connection: OpenSlackSocketResult,
     data: RawData,
@@ -317,37 +356,7 @@ export function createSlackSocketSource(options: SlackSocketSourceOptions): Slac
       return;
     }
     if (envelope.data.type === "interactive") {
-      const signatureHash = createHash("sha256").update(envelope.data.envelope_id).digest("hex");
-      let settlement: (() => Promise<void>) | undefined;
-      try {
-        settlement = (
-          await intakeSlackInteraction(envelope.data.payload, signatureHash, handlers, {
-            appId: options.appId,
-            accept: (input) => options.accept(input),
-            ...(options.settlePlanDecision === undefined
-              ? {}
-              : { settlePlanDecision: options.settlePlanDecision }),
-            ...(options.recordFeedback === undefined
-              ? {}
-              : { recordFeedback: options.recordFeedback }),
-            ...(options.localeFor === undefined ? {} : { localeFor: options.localeFor }),
-            ...(options.settleElicitation === undefined
-              ? {}
-              : { settleElicitation: options.settleElicitation }),
-          })
-        ).settlement;
-      } catch (error) {
-        if (!(error instanceof SlackEventIntakeValidationError)) throw error;
-        reportInvalidFrame(bytes);
-      }
-      if (!stopped) await sendAck(connection.socket, envelope.data.envelope_id);
-      if (settlement !== undefined) {
-        try {
-          await settlement();
-        } catch (error) {
-          report(error, "slack.interaction.settle", "internal");
-        }
-      }
+      await handleInteractive(connection, envelope.data.envelope_id, envelope.data.payload, bytes);
       return;
     }
     if (envelope.data.type === "events_api") {

@@ -106,6 +106,7 @@ function fakeSlackClient(outputFile: string): SlackBotClient {
     addReaction: async () => undefined,
     removeReaction: async () => undefined,
   };
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return client as unknown as SlackBotClient;
 }
 
@@ -243,12 +244,15 @@ async function main(): Promise<void> {
         actor: input.actor,
       });
       if (settled === undefined) return;
-      await settleSlackElicitationCard(slackBot, {
-        target: settled.target,
-        messageTs: settled.messageTs,
-        text: settled.text,
-        line: settled.line,
-      });
+      // A click the policy refused leaves the card alone: no line, just the notice.
+      if (settled.line.length > 0) {
+        await settleSlackElicitationCard(slackBot, {
+          target: settled.target,
+          messageTs: settled.messageTs,
+          text: settled.text,
+          line: settled.line,
+        });
+      }
       if (settled.notice !== undefined) {
         await noticeSlackElicitation(slackBot, {
           target: settled.target,

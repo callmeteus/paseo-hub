@@ -581,7 +581,10 @@ export class HubE2E {
   /** A hook card the fake Slack client drew, in the order it was drawn. */
   async slackCardEvents(): Promise<Array<Record<string, unknown>>> {
     return (await readJsonLines(this.outputFile)).filter(
-      (record) => record["type"] === "slack_message" || record["type"] === "slack_update",
+      (record) =>
+        record["type"] === "slack_message" ||
+        record["type"] === "slack_update" ||
+        record["type"] === "slack_ephemeral",
     );
   }
 
@@ -595,23 +598,20 @@ export class HubE2E {
     await this.observe(
       async () => {
         const events = await this.slackCardEvents();
-        const found = events.find(
-          (record) =>
-            record["type"] === "slack_message" &&
-            Array.isArray(record["blocks"]) &&
-            (record["blocks"] as unknown[]).some((block) => {
-              const value = block as { block_id?: string };
-              return value.block_id === "paseo_elicitation";
-            }),
-        );
+        const found = events.find((record) => {
+          if (record["type"] !== "slack_message") return false;
+          return elicitationBlocks(record["blocks"]) !== undefined;
+        });
         if (found === undefined) return false;
-        const blocks = found["blocks"] as Array<Record<string, unknown>>;
-        const actions = blocks.find((block) => block["block_id"] === "paseo_elicitation");
-        const elements = (actions?.["elements"] ?? []) as Array<{ value?: unknown }>;
-        const requestId = elements[0]?.value;
+        const blocks = elicitationBlocks(found["blocks"]);
+        const actions = blocks?.find((block) => block["block_id"] === "paseo_elicitation");
+        const elements = actions?.["elements"];
+        const first = Array.isArray(elements) ? recordField(elements[0]) : undefined;
+        const requestId = first?.["value"];
         const ts = found["ts"];
+        const text = found["text"];
         if (typeof ts !== "string" || typeof requestId !== "string") return false;
-        card = { messageTs: ts, requestId, text: String(found["text"] ?? "") };
+        card = { messageTs: ts, requestId, text: typeof text === "string" ? text : "" };
         return true;
       },
       "Slack elicitation card",
@@ -650,7 +650,7 @@ export class HubE2E {
     decision: "allow" | "decline";
     userId?: string;
   }): Promise<void> {
-    const body = JSON.stringify({
+    const payload = JSON.stringify({
       type: "block_actions",
       api_app_id: SLACK_E2E_APP_ID,
       team: { id: SLACK_E2E_TEAM_ID },
@@ -660,12 +660,14 @@ export class HubE2E {
       actions: [
         {
           action_id: input.decision === "allow" ? "paseo_elicit_allow" : "paseo_elicit_decline",
-          action_ts: `${input.messageTs}`,
+          action_ts: input.messageTs,
           value: input.requestId,
           text: { type: "plain_text", text: input.decision },
         },
       ],
     });
+    // Slack signs the form body, not the JSON inside it.
+    const body = `payload=${encodeURIComponent(payload)}`;
     const timestamp = String(Math.floor(Date.now() / 1_000));
     const signature = createHmac("sha256", SLACK_E2E_SIGNING_SECRET)
       .update(`v0:${timestamp}:${body}`)
@@ -679,7 +681,7 @@ export class HubE2E {
           "x-slack-request-timestamp": timestamp,
           "x-slack-signature": `v0=${signature}`,
         },
-        body: `payload=${encodeURIComponent(body)}`,
+        body,
       },
     );
     if (response.status !== 200)
@@ -695,8 +697,10 @@ export class HubE2E {
       return readJsonLines(this.acpRecordFile).then((records) => {
         const record = records.find((entry) => entry["executionId"] === executionId);
         if (record === undefined) return false;
-        found = record["elicitation"] as Record<string, unknown>;
-        return found !== undefined && found !== null;
+        const elicitation = recordField(record["elicitation"]);
+        if (elicitation === undefined) return false;
+        found = elicitation;
+        return true;
       });
     }, "agent elicitation result");
     return found!;
@@ -2241,6 +2245,19 @@ async function readJsonLines(path: string): Promise<Record<string, unknown>[]> {
 
 function asRecord(value: unknown): Record<string, unknown> {
   return z.record(z.string(), z.unknown()).parse(value);
+}
+
+function recordField(value: unknown): Record<string, unknown> | undefined {
+  const parsed = z.record(z.string(), z.unknown()).safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
+function elicitationBlocks(value: unknown): Array<Record<string, unknown>> | undefined {
+  const parsed = z.array(z.record(z.string(), z.unknown())).safeParse(value);
+  if (!parsed.success) return undefined;
+  return parsed.data.some((block) => block["block_id"] === "paseo_elicitation")
+    ? parsed.data
+    : undefined;
 }
 
 function requiredString(value: Record<string, unknown>, key: string): string {
