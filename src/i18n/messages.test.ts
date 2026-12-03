@@ -92,6 +92,8 @@ describe("message catalog", () => {
       server: "x",
       tools: "x",
       name: "x",
+      repository: "x",
+      status: "x",
     };
     for (const locale of SUPPORTED_LOCALES) {
       const catalog = catalogs[locale];
