@@ -2024,6 +2024,66 @@ run:
     assert.deepEqual(seen, [{ projectId: fixture.projectId, conversationKey: "slack-thread-1" }]);
   });
 
+  it("opens a new run that continues a conversation whose run already finished", async () => {
+    const fixture = await workflowFixture({ rawConfiguration: interruptConfiguration() });
+    const originalProvider = providerMatch(fixture.configuration, fixture.revisionId);
+    const provider = {
+      ...originalProvider,
+      async match(external: Parameters<typeof originalProvider.match>[0]) {
+        const matches = await originalProvider.match(external);
+        return matches.map((match) =>
+          Object.assign({}, match, {
+            conversation: { key: "slack-thread-4", label: "Slack thread" },
+          }),
+        );
+      },
+    } satisfies import("../triggers/index.js").TriggerProvider;
+    const { handler, engine } = createDurableWorkflowHandler({
+      database: fixture.database,
+      entitlements: fixture.entitlements,
+      providers: [provider],
+      // The earlier run already finished, so nothing is active in that conversation.
+      interruptActiveConversationExecutions: async () => [],
+      dispatchLaunchMachineIntent: async (intent) => {
+        const execution = await fixture.database.findAgentExecutionByWorkflowStepRunId(
+          intent.workflowStepRunId!,
+        );
+        if (execution === undefined) throw new Error("execution was not persisted");
+        return { execution };
+      },
+    });
+
+    await handler(fixture.trigger("repo=hub first"));
+    await engine.processAvailable();
+    const second = await fixture.database.persistManualEvent({
+      organizationId: "org-1",
+      projectId: fixture.projectId,
+      deliveryId: randomUUID(),
+      source: "manual.run",
+      payload: {},
+      receivedAt: new Date(),
+    });
+    if (second.status !== "accepted") throw new Error("second receipt was not accepted");
+    await handler({
+      ...fixture.trigger("repo=hub second"),
+      providerEventReceiptId: second.event.providerEventReceiptId,
+      deliveryId: second.event.deliveryId,
+    });
+    await engine.processAvailable();
+
+    const firstRun = (
+      await fixture.database.findTriggerRunsByProviderEventReceiptId(fixture.providerEventReceiptId)
+    )[0];
+    const secondRun = (
+      await fixture.database.findTriggerRunsByProviderEventReceiptId(
+        second.event.providerEventReceiptId,
+      )
+    )[0];
+    assert.equal(firstRun?.conversation?.key, "slack-thread-4");
+    assert.equal(secondRun?.conversation?.key, "slack-thread-4");
+    assert.equal(secondRun?.prompt, "repo=hub second");
+  });
+
   it("stops a conversation from a signal match without starting a run", async () => {
     const fixture = await workflowFixture({ rawConfiguration: interruptConfiguration() });
     const originalProvider = providerMatch(fixture.configuration, fixture.revisionId);

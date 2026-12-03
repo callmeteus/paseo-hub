@@ -42,7 +42,7 @@ describe("Slack Socket Mode source", () => {
       acceptedInputs.map((input) => {
         return { deliveryId: input.deliveryId, source: input.source, teamId: input.teamId };
       }),
-      [{ deliveryId: "slack-E123", source: "slack.mention", teamId: "T123" }],
+      [{ deliveryId: "slack-C123-1700000000.001", source: "slack.mention", teamId: "T123" }],
     );
     await source.stop();
   });
