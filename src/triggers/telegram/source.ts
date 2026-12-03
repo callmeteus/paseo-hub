@@ -10,6 +10,7 @@ import {
   TelegramUpdateSchema,
   type NormalizedTelegramMessageEvent,
   type TelegramAttachment,
+  type TelegramEntity,
   type TelegramMessage,
   type TelegramUpdate,
 } from "./events.js";
@@ -34,6 +35,8 @@ export interface TelegramAcceptInput {
 export interface CreateTelegramSourceOptions {
   /** Read at message time: getMe resolves asynchronously after the source starts. */
   getBotUsername(): string;
+  /** The bot's numeric id, which is the only handle a text_mention carries. */
+  getBotId?(): number | undefined;
   secretToken?: string;
   webhookUrl?: string;
   api: TelegramBotApi;
@@ -109,7 +112,7 @@ async function handleUpdate(
 
   const message = update.message ?? update.edited_message;
   if (message !== undefined) {
-    const normalized = normalizeMessage(message, options.getBotUsername());
+    const normalized = normalizeMessage(message, options.getBotUsername(), options.getBotId?.());
     if (normalized !== undefined) await dispatch(normalized, handlers, options);
   }
   return new Response("OK", { status: 200 });
@@ -146,6 +149,7 @@ async function handleTelegramCallback(
         isBot: callback.from.is_bot ?? false,
       },
       mentionedBot: false,
+      anyMention: false,
       createdAt: new Date().toISOString(),
       attachments: [],
     },
@@ -238,16 +242,15 @@ async function dispatch(
 export function normalizeMessage(
   message: TelegramMessage,
   botUsername: string,
+  botId?: number,
 ): NormalizedTelegramMessageEvent | undefined {
   const text = message.text ?? message.caption ?? "";
   const entities = message.entities ?? message.caption_entities ?? [];
-  // A group message can mention any bot. Whether only a mention of this Hub's
-  // bot opens a run is decided per trigger by `self_mention_only`.
-  const mentionedBot =
-    text.toLowerCase().includes(`@${botUsername.replace(/^@/u, "").toLowerCase()}`) ||
-    entities.some((entity) => entity.type === "mention" || entity.type === "text_mention");
+  const mention = readMention(text, entities, botUsername, botId);
+  // A group message that mentions anybody stays a `mention` event so a trigger can read
+  // `any_mention`. Only a mention of this Hub's own bot opens a `telegram.mention` trigger.
   const type: "message" | "mention" =
-    message.chat.type !== "private" && mentionedBot ? "mention" : "message";
+    message.chat.type !== "private" && mention.any ? "mention" : "message";
   const repliedContent = readRepliedContent(message);
   const replyTo =
     message.reply_to_message === undefined || repliedContent === undefined
@@ -272,11 +275,76 @@ export function normalizeMessage(
       firstName: message.from?.first_name ?? message.chat.title ?? "Telegram",
       isBot: message.from?.is_bot ?? false,
     },
-    mentionedBot,
+    mentionedBot: mention.bot,
+    anyMention: mention.any,
     ...(replyTo === undefined ? {} : { replyTo }),
     createdAt: new Date(message.date * 1000).toISOString(),
     attachments: normalizeAttachments(message),
   });
+}
+
+/** Who a message mentions: `bot` is this Hub's bot, `any` is anybody at all. */
+interface TelegramMention {
+  bot: boolean;
+  any: boolean;
+}
+
+/**
+ * Reads the mentions of a message. Telegram tags an @handle with a `mention` entity and a
+ * handle-less user with `text_mention`, whose only identifier is the user id. The entity is
+ * the source of truth; the text is a fallback for a payload that arrives without entities.
+ *
+ * @param text - Message text, already resolved from `text` or `caption`
+ * @param entities - Entities of that text
+ * @param botUsername - The Hub bot's handle, empty until getMe resolves
+ * @param botId - The bot's numeric id, which is what a text_mention carries
+ * @returns Whether this bot is mentioned and whether anybody is
+ */
+function readMention(
+  text: string,
+  entities: readonly TelegramEntity[],
+  botUsername: string,
+  botId: number | undefined,
+): TelegramMention {
+  const handle = botUsername.replace(/^@/u, "").toLowerCase();
+  let any = false;
+  let bot = false;
+  for (const entity of entities) {
+    if (entity.type === "text_mention") {
+      any = true;
+      if (botId !== undefined && entity.user?.id === botId) bot = true;
+      else if (handle !== "" && entity.user?.username?.toLowerCase() === handle) bot = true;
+      continue;
+    }
+    if (entity.type !== "mention") continue;
+    any = true;
+    const token = (entity.text ?? sliceEntity(text, entity)).trim().toLowerCase();
+    if (handle !== "" && token === `@${handle}`) bot = true;
+  }
+  if (bot) return { bot: true, any: true };
+  const tokens = readTextMentionTokens(text);
+  return {
+    bot: handle !== "" && tokens.includes(`@${handle}`),
+    any: any || tokens.length > 0,
+  };
+}
+
+/**
+ * The @handles written in a message text, with the boundary that keeps an email address from
+ * counting. Telegram usernames are letters, digits and underscores, so anything else ends one.
+ *
+ * @param text - Message text
+ * @returns The handles found, lowercased, each still carrying its @
+ */
+function readTextMentionTokens(text: string): string[] {
+  const tokens: string[] = [];
+  for (const match of text.matchAll(/@[A-Za-z0-9_]{2,}/gu)) {
+    const start = match.index ?? 0;
+    // `gio@example.com` and `@@named` are not mentions of anybody.
+    if (start > 0 && /[\w@]/u.test(text[start - 1] ?? "")) continue;
+    tokens.push(match[0].toLowerCase());
+  }
+  return tokens;
 }
 
 /** Text and links of the message this update replied to, for the agent's prompt. */

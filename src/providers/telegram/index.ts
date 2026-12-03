@@ -92,9 +92,12 @@ export function createTelegramRegistration(
         );
 
   let botUsername = "";
+  let botId: number | undefined;
   void (async () => {
     try {
-      botUsername = (await api.getMe()).username;
+      const bot = await api.getMe();
+      botUsername = bot.username;
+      botId = bot.id;
     } catch (error) {
       reportFailure(
         error,
@@ -107,6 +110,7 @@ export function createTelegramRegistration(
   const webhookUrl = telegramWebhookUrl(options.publicBaseUrl);
   const source = createTelegramSource({
     getBotUsername: () => botUsername,
+    getBotId: () => botId,
     ...(configuration.secretToken === undefined ? {} : { secretToken: configuration.secretToken }),
     webhookUrl,
     api,
