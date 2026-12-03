@@ -16,6 +16,7 @@ function event(
     content: "@kevin_bot oi",
     author: { id: "99", username: "gio", firstName: "Gio", isBot: false },
     mentionedBot: true,
+    anyMention: true,
     createdAt: "2026-01-01T00:00:00.000Z",
     attachments: [],
     ...overrides,
@@ -72,8 +73,12 @@ describe("matchTelegramTriggers", () => {
     expect(result.map((match) => match.trigger.name)).toEqual(["mention"]);
   });
 
-  it("filters another bot's mention only when self_mention_only is set", () => {
-    const other = event({ content: "@folfa_bot me lembra", mentionedBot: true });
+  it("rejects a group mention of someone else, whoever the trigger is", () => {
+    const other = event({ content: "@giofolf me lembra", mentionedBot: false, anyMention: true });
+    expect(matchTelegramTriggers({ triggers: [...triggers] }, other, "kevin_bot")).toHaveLength(0);
+  });
+
+  it("keeps self_mention_only accepted while a mention of this bot is already the default", () => {
     const strict = [
       {
         name: "mention",
@@ -81,10 +86,32 @@ describe("matchTelegramTriggers", () => {
         filters: { from_users: ["*"], self_mention_only: true },
       },
     ];
-    expect(matchTelegramTriggers({ triggers: strict }, other, "kevin_bot")).toHaveLength(0);
-    expect(matchTelegramTriggers({ triggers: [...triggers] }, other, "kevin_bot")).toHaveLength(1);
     const own = event({ content: "@kevin_bot oi", mentionedBot: true });
+    const other = event({ content: "@folfa_bot me lembra", mentionedBot: false, anyMention: true });
     expect(matchTelegramTriggers({ triggers: strict }, own, "kevin_bot")).toHaveLength(1);
+    expect(matchTelegramTriggers({ triggers: strict }, other, "kevin_bot")).toHaveLength(0);
+  });
+
+  it("accepts any @mention only when any_mention is on", () => {
+    const anyMention = [
+      {
+        name: "mention",
+        on: "telegram.mention",
+        filters: { from_users: ["*"], any_mention: true },
+      },
+    ];
+    const other = event({ content: "@giofolf me lembra", mentionedBot: false, anyMention: true });
+    const own = event({ content: "@kevin_bot oi", mentionedBot: true });
+    expect(matchTelegramTriggers({ triggers: anyMention }, other, "kevin_bot")).toHaveLength(1);
+    expect(matchTelegramTriggers({ triggers: anyMention }, own, "kevin_bot")).toHaveLength(1);
+    // A message with no mention at all stays out, even for any_mention.
+    const plain = event({
+      type: "message",
+      content: "só um recado",
+      mentionedBot: false,
+      anyMention: false,
+    });
+    expect(matchTelegramTriggers({ triggers: anyMention }, plain, "kevin_bot")).toHaveLength(0);
   });
 
   it("treats groups: ['*'] as any group", () => {

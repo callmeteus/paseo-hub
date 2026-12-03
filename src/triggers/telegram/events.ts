@@ -24,9 +24,19 @@ export const TelegramEntitySchema = z
     type: z.string(),
     offset: z.number().int().nonnegative(),
     length: z.number().int().nonnegative(),
-    /** Bot API puts the mention text here and a text_link's target in `url`. */
+    /** A text_link's target. A `mention` entity carries the handle in the message text. */
     text: z.string().optional(),
     url: z.string().optional(),
+    /** A `text_mention` names the user in an entity that has no @handle, so only the id identifies them. */
+    user: z
+      .object({
+        id: z.number().int(),
+        is_bot: z.boolean().optional(),
+        first_name: z.string().optional(),
+        username: z.string().optional(),
+      })
+      .passthrough()
+      .optional(),
   })
   .passthrough();
 
@@ -144,7 +154,17 @@ export const NormalizedTelegramMessageEventSchema = z.object({
     firstName: z.string(),
     isBot: z.boolean(),
   }),
+  /**
+   * Whether this Hub's own bot was addressed by an @handle or a text_mention.
+   * `telegram.mention` is this and only this.
+   */
   mentionedBot: z.boolean(),
+  /**
+   * Whether the message mentions anyone at all. Intake keeps the event on `telegram.mention`
+   * so a trigger that opts into `any_mention` can read it. Missing on events stored before
+   * the field existed; treat that as `mentionedBot`.
+   */
+  anyMention: z.boolean().optional(),
   /**
    * Content of the message this one replied to. Telegram puts CVE links in the
    * replied-to message while the mention itself can be just "@bot".

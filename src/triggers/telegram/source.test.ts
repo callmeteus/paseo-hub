@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import { createTelegramSource, normalizeMessage } from "./source.js";
 import type { TelegramMessage } from "./events.js";
 
+const BOT_ID = 42;
+const BOT_USERNAME = "kevin_bot";
+
 function message(text: string, entities: TelegramMessage["entities"]): TelegramMessage {
   return {
     message_id: 1,
@@ -12,33 +15,85 @@ function message(text: string, entities: TelegramMessage["entities"]): TelegramM
   };
 }
 
+function normalize(text: string, entities: TelegramMessage["entities"]) {
+  return normalizeMessage(message(text, entities), BOT_USERNAME, BOT_ID);
+}
+
 describe("Telegram mention normalization", () => {
   it("marks a mention of this bot", () => {
-    const event = normalizeMessage(
-      message("@kevin_bot oi", [{ type: "mention", offset: 0, length: 10, text: "@kevin_bot" }]),
-      "kevin_bot",
-    );
+    const event = normalize("@kevin_bot oi", [
+      { type: "mention", offset: 0, length: 10, text: "@kevin_bot" },
+    ]);
+    expect(event?.mentionedBot).toBe(true);
+    expect(event?.anyMention).toBe(true);
+    expect(event?.type).toBe("mention");
+  });
+
+  it("reads the bot mention from the entity offsets when the entity carries no text", () => {
+    const event = normalize("@kevin_bot oi", [{ type: "mention", offset: 0, length: 10 }]);
+    expect(event?.mentionedBot).toBe(true);
+  });
+
+  it("does not mark a mention of another person as a mention of this bot", () => {
+    const text = "@giofolf nesse caso q não é js e não é plugin, é só o cache frio?";
+    const event = normalize(text, [{ type: "mention", offset: 0, length: 8, text: "@giofolf" }]);
+    expect(event?.mentionedBot).toBe(false);
+    // Someone was mentioned, so a trigger that opts into `any_mention` can still see this.
+    expect(event?.anyMention).toBe(true);
+    expect(event?.type).toBe("mention");
+  });
+
+  it("marks a text_mention of this bot's user id", () => {
+    const event = normalize("Kevin", [
+      {
+        type: "text_mention",
+        offset: 0,
+        length: 5,
+        user: { id: BOT_ID, is_bot: true, first_name: "Kevin" },
+      },
+    ]);
     expect(event?.mentionedBot).toBe(true);
     expect(event?.type).toBe("mention");
   });
 
-  it("reports any @mention by default; the strict filter is opt-in per trigger", () => {
-    const event = normalizeMessage(
-      message("@folfa_bot me lembra", [
-        { type: "mention", offset: 0, length: 10, text: "@folfa_bot" },
-      ]),
-      "kevin_bot",
-    );
-    expect(event?.mentionedBot).toBe(true);
-    expect(event?.type).toBe("mention");
+  it("does not mark a text_mention of another person", () => {
+    const event = normalize("Gio", [
+      { type: "text_mention", offset: 0, length: 3, user: { id: 99, first_name: "Gio" } },
+    ]);
+    expect(event?.mentionedBot).toBe(false);
+    expect(event?.anyMention).toBe(true);
   });
 
-  it("marks a text_mention", () => {
-    const event = normalizeMessage(
-      message("oi", [{ type: "text_mention", offset: 0, length: 2 }]),
-      "kevin_bot",
-    );
-    expect(event?.mentionedBot).toBe(true);
+  it("does not treat a reply to the bot's own message as a mention, like Slack and Discord", () => {
+    const update = {
+      message_id: 347,
+      chat: { id: -5160361212, type: "supergroup" as const },
+      date: 1_764_077_030,
+      text: "e o cache frio?",
+      reply_to_message: {
+        message_id: 346,
+        chat: { id: -5160361212, type: "supergroup" as const },
+        date: 1_764_077_000,
+        from: { id: BOT_ID, is_bot: true, first_name: "Kevin", username: BOT_USERNAME },
+        text: "cache frio é o disco",
+      },
+    };
+    const event = normalizeMessage(update, BOT_USERNAME, BOT_ID);
+    expect(event?.mentionedBot).toBe(false);
+    expect(event?.anyMention).toBe(false);
+    expect(event?.replyTo?.content).toBe("cache frio é o disco");
+  });
+
+  it("ignores an unresolved bot username instead of matching every @", () => {
+    const event = normalizeMessage(message("@giofolf oi", undefined), "", undefined);
+    expect(event?.mentionedBot).toBe(false);
+    expect(event?.anyMention).toBe(true);
+  });
+
+  it("does not read an @handle inside an email address", () => {
+    const event = normalize("manda para gio@example.com", undefined);
+    expect(event?.mentionedBot).toBe(false);
+    expect(event?.anyMention).toBe(false);
   });
 
   it("keeps the replied-to message link when the reply text is only @e7kevinbot", () => {
@@ -67,6 +122,7 @@ describe("Telegram mention normalization", () => {
     const deliveries: string[] = [];
     const source = createTelegramSource({
       getBotUsername: () => "kevin_bot",
+      getBotId: () => BOT_ID,
       api: {
         getMe: async () => ({ id: 1, username: "kevin_bot", firstName: "Kevin" }),
         getChat: async (chatId) => ({ id: Number(chatId), type: "group" }),

@@ -200,8 +200,17 @@ const AuthoredTriggerFilterSchema = z
      * Off when omitted.
      */
     interrupt_active_thread_execution: z.boolean().optional(),
-    /** Telegram: require a mention of this Hub's own bot, not just any @mention. Off when omitted. */
+    /**
+     * Telegram: accepted for compatibility and now redundant — a `telegram.mention` trigger
+     * already needs a mention of this Hub's own bot. Leave it out; use `any_mention` for the
+     * older "any @" behaviour.
+     */
     self_mention_only: z.boolean().optional(),
+    /**
+     * Telegram: the explicit opt-in to the older meaning of `telegram.mention` — any @mention
+     * in the group opens the trigger, whoever it names. Off when omitted.
+     */
+    any_mention: z.boolean().optional(),
     webhook_secret: z.string().min(32).optional(),
     inputs: z.record(z.string(), InputValueSchema).optional(),
     connection: z

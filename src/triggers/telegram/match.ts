@@ -15,9 +15,9 @@ export interface MatchedTelegramTrigger {
 /**
  * Matches a normalized Telegram message against `telegram.message` / `telegram.mention` triggers.
  *
- * Group messages only run a `telegram.mention` trigger when the bot is mentioned; a plain
- * group message needs a `telegram.message` trigger. Private messages run `telegram.message`
- * triggers when `direct_messages` is on.
+ * `telegram.mention` means a mention of this Hub's own bot. A group message that mentions
+ * somebody else needs a `telegram.message` trigger, unless the trigger opts into `any_mention`.
+ * Private messages run `telegram.message` triggers when `direct_messages` is on.
  */
 export function matchTelegramTriggers(
   config: { triggers: readonly MatchedTriggerDefinition[] },
@@ -25,12 +25,11 @@ export function matchTelegramTriggers(
   botUsername: string,
   connectionId?: string | null,
 ): MatchedTelegramTrigger[] {
-  const botId = botUsername;
-  if (event.author.id === botId) return [];
+  if (event.author.id === botUsername) return [];
   return config.triggers.flatMap((trigger) => {
     const expected = `telegram.${event.type}`;
     if (trigger.on !== expected) return [];
-    if (!matchesFilter(event, trigger.filters, botId, connectionId)) return [];
+    if (!matchesFilter(event, trigger.filters, connectionId)) return [];
     return [{ event, trigger }];
   });
 }
@@ -38,7 +37,6 @@ export function matchTelegramTriggers(
 function matchesFilter(
   event: NormalizedTelegramMessageEvent,
   filter: TriggerFilter | undefined,
-  botId: string,
   connectionId?: string | null,
 ): boolean {
   if (filter === undefined) return false;
@@ -62,26 +60,27 @@ function matchesFilter(
 
   if (event.chatType === "private") {
     if (filter.direct_messages !== true) return false;
-  } else if (event.type === "mention" && !event.mentionedBot) {
+  } else if (event.type === "mention" && !opensMentionTrigger(event, filter)) {
     return false;
   }
-  if (!isSelfMentionAllowed(event, filter, botId)) return false;
 
   return matchesText(event.content, filter);
 }
 
-/** Opt-in: require a mention of this bot, not just any @mention in the group. */
-function isSelfMentionAllowed(
+/**
+ * A `telegram.mention` trigger opens on a mention of this Hub's bot. `any_mention` is the
+ * explicit opt-in to the older meaning — any @mention in the group, whoever it names.
+ *
+ * @param event - Normalized group message
+ * @param filter - The trigger's filters
+ * @returns Whether this message opens the trigger
+ */
+function opensMentionTrigger(
   event: NormalizedTelegramMessageEvent,
   filter: TriggerFilter,
-  botId: string,
 ): boolean {
-  return !(
-    filter.self_mention_only === true &&
-    event.chatType !== "private" &&
-    event.type === "mention" &&
-    !event.content.toLowerCase().includes(`@${botId.replace(/^@/u, "").toLowerCase()}`)
-  );
+  if (event.mentionedBot) return true;
+  return filter.any_mention === true && (event.anyMention ?? false);
 }
 
 function matchesText(text: string, filter: TriggerFilter): boolean {
