@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { AuthServer } from "../../auth/server.js";
 import type { Database } from "../../db/types.js";
 import { createDiscordRegistration } from "../../providers/discord/index.js";
@@ -68,8 +69,6 @@ export const FIXTURE_SLACK_SOCKET_CREDENTIALS = {
 export class BrowserSlackSocketFixture {
   private fixture: Awaited<ReturnType<typeof startSlackSocketFixture>> | undefined;
   /** One Slack message per delivered event id: a retry reuses its timestamp, a new one does not. */
-  private readonly messageTimestamps = new Map<string, string>();
-  private nextMessage = 0;
 
   constructor(private readonly scenario: BrowserProviderScenario = "connected") {}
 
@@ -97,17 +96,17 @@ export class BrowserSlackSocketFixture {
    * The message timestamp of one delivery.
    *
    * Slack gives every message its own `ts` in a channel, and a retried event keeps it. The
-   * receipt identity is that message, so two event ids must not share one timestamp.
+   * receipt identity is that message, so two event ids must not share one timestamp. The
+   * fixture is recreated with its process on a Hub restart, so this is derived from the id.
    *
    * @param eventId - Event id the fixture delivers
-   * @returns The stable timestamp for that delivery
+   * @returns A timestamp that is stable for that id and distinct for another
    */
   private messageTimestamp(eventId: string): string {
-    const existing = this.messageTimestamps.get(eventId);
-    if (existing !== undefined) return existing;
-    const ts = `1700000000.${String(100 + this.nextMessage++).padStart(6, "0")}`;
-    this.messageTimestamps.set(eventId, ts);
-    return ts;
+    const digest = createHash("sha256").update(eventId).digest();
+    const seconds = 1_700_000_000 + (digest.readUInt32BE(0) % 100_000);
+    const micros = String(digest.readUInt32BE(4) % 1_000_000).padStart(6, "0");
+    return `${seconds}.${micros}`;
   }
 
   async deliverMention(eventId: string): Promise<void> {
