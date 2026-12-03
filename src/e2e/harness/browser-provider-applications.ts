@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { AuthServer } from "../../auth/server.js";
 import type { Database } from "../../db/types.js";
 import { createDiscordRegistration } from "../../providers/discord/index.js";
@@ -67,6 +68,7 @@ export const FIXTURE_SLACK_SOCKET_CREDENTIALS = {
  * production; only Slack's side of the internet is local. */
 export class BrowserSlackSocketFixture {
   private fixture: Awaited<ReturnType<typeof startSlackSocketFixture>> | undefined;
+  /** One Slack message per delivered event id: a retry reuses its timestamp, a new one does not. */
 
   constructor(private readonly scenario: BrowserProviderScenario = "connected") {}
 
@@ -90,9 +92,27 @@ export class BrowserSlackSocketFixture {
     return createSlackSocketInstallationVerifier({ apiBaseUrl: this.apiBaseUrl });
   }
 
+  /**
+   * The message timestamp of one delivery.
+   *
+   * Slack gives every message its own `ts` in a channel, and a retried event keeps it. The
+   * receipt identity is that message, so two event ids must not share one timestamp. The
+   * fixture is recreated with its process on a Hub restart, so this is derived from the id.
+   *
+   * @param eventId - Event id the fixture delivers
+   * @returns A timestamp that is stable for that id and distinct for another
+   */
+  private messageTimestamp(eventId: string): string {
+    const digest = createHash("sha256").update(eventId).digest();
+    const seconds = 1_700_000_000 + (digest.readUInt32BE(0) % 100_000);
+    const micros = String(digest.readUInt32BE(4) % 1_000_000).padStart(6, "0");
+    return `${seconds}.${micros}`;
+  }
+
   async deliverMention(eventId: string): Promise<void> {
     if (this.fixture === undefined) throw new Error("Slack fixture is not running");
     const envelopeId = `envelope-${eventId}`;
+    const ts = this.messageTimestamp(eventId);
     this.fixture.send({
       type: "events_api",
       envelope_id: envelopeId,
@@ -107,8 +127,8 @@ export class BrowserSlackSocketFixture {
           user: "U1",
           channel: "C1",
           text: "<@B1> socket delivery",
-          ts: "1700000000.000100",
-          event_ts: "1700000000.000100",
+          ts,
+          event_ts: ts,
         },
       },
     });

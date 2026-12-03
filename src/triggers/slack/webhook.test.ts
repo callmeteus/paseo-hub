@@ -84,7 +84,7 @@ describe("Slack webhook", () => {
         deliveryId,
         source: eventSource,
       })),
-      [{ deliveryId: "slack-Ev123", source: "slack.mention" }],
+      [{ deliveryId: "slack-C123-1700000000.000100", source: "slack.mention" }],
     );
     assert.deepEqual(
       dispatched.map(({ connectionId, resourceId }) => ({ connectionId, resourceId })),

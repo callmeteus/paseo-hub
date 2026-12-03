@@ -30,18 +30,11 @@ export class SlackEventIntakeValidationError extends Error {
   override name = "SlackEventIntakeValidationError";
 }
 
-/**
- * A message that cannot open a case can still carry news for the thread it belongs to.
- * Replies and edits have no usable top-level author or carry a parent timestamp, so
- * normal intake drops them. Their text and thread are kept as a small signal instead.
- *
- * @param event - Inner event of an Events API callback
- * @returns The signal payload, or undefined when the event has no thread to point at
- */
 const UnknownRecordSchema = z.record(z.string(), z.unknown());
 
 const ThreadSignalSchema = z
   .object({
+    type: z.literal("message"),
     channelId: z.string().min(1),
     messageTs: z.string().min(1),
     threadTs: z.string().min(1),
@@ -54,7 +47,17 @@ const ThreadSignalSchema = z
   })
   .strict();
 
-function readThreadSignal(event: unknown): Record<string, unknown> | undefined {
+type ThreadSignal = z.infer<typeof ThreadSignalSchema>;
+
+/**
+ * A message that cannot open a case can still carry news for the thread it belongs to.
+ * Replies and edits have no usable top-level author or carry a parent timestamp, so
+ * normal intake drops them. Their text and thread are kept as a small signal instead.
+ *
+ * @param event - Inner event of an Events API callback
+ * @returns The signal payload, or undefined when the event has no thread to point at
+ */
+function readThreadSignal(event: unknown): ThreadSignal | undefined {
   const parsedEvent = UnknownRecordSchema.safeParse(event);
   if (!parsedEvent.success) return undefined;
   const record = parsedEvent.data;
@@ -63,6 +66,7 @@ function readThreadSignal(event: unknown): Record<string, unknown> | undefined {
   const botId = record["bot_id"] ?? inner["bot_id"];
   const subtype = record["subtype"];
   const candidate = {
+    type: "message",
     channelId: record["channel"],
     messageTs: record["ts"],
     threadTs: record["thread_ts"] ?? inner["thread_ts"] ?? inner["ts"] ?? record["ts"],
@@ -74,7 +78,22 @@ function readThreadSignal(event: unknown): Record<string, unknown> | undefined {
     fromBot: botId !== undefined || subtype === "bot_message",
   };
   const parsed = ThreadSignalSchema.safeParse(candidate);
-  return parsed.success ? { ...parsed.data } : undefined;
+  return parsed.success ? parsed.data : undefined;
+}
+
+/**
+ * The receipt identity of one Slack message.
+ *
+ * Slack sends an `app_mention` and a `message` for the same message, and it retries with the
+ * same event id. The message itself — channel plus timestamp — is the unit the Hub can act on
+ * once, so both deliveries share one receipt and one run.
+ *
+ * @param channelId - Channel the message was posted in
+ * @param messageTs - Timestamp Slack gave the message
+ * @returns The delivery id for that message
+ */
+function slackDeliveryId(channelId: string, messageTs: string): string {
+  return `slack-${channelId}-${messageTs}`;
 }
 
 /** Transport-blind durable handoff for Slack Events API callbacks. */
@@ -105,9 +124,10 @@ export async function intakeSlackEvent(
       );
       const signal = readThreadSignal(callback.data.event);
       if (signal !== undefined) {
+        const deliveryId = slackDeliveryId(signal.channelId, signal.messageTs);
         const acceptance = await options.accept({
           teamId: callback.data.team_id,
-          deliveryId: `slack-signal-${callback.data.event_id}`,
+          deliveryId,
           signatureHash,
           source: SLACK_THREAD_SIGNAL_SOURCE,
           payload: signal,
@@ -116,18 +136,22 @@ export async function intakeSlackEvent(
         logProviderEventIntake({
           provider: "slack",
           source: SLACK_THREAD_SIGNAL_SOURCE,
-          deliveryId: `slack-signal-${callback.data.event_id}`,
+          deliveryId,
           resourceId: callback.data.team_id,
           acceptance,
           ...(process.env["NODE_ENV"] === "production" ? { debugHandlerCount: handlers.size } : {}),
         });
+        // The signal is the only way an automation can stop a running execution in that
+        // thread, so it reaches routing like any other event. A mention inside the thread
+        // never gets here: it is normalized as a mention above.
+        await dispatchAcceptedEvents(acceptance, handlers);
       }
     }
     return;
   }
 
   const source = normalizedEvent.type === "message" ? "slack.message" : "slack.mention";
-  const deliveryId = `slack-${normalizedEvent.id}`;
+  const deliveryId = slackDeliveryId(normalizedEvent.channelId, normalizedEvent.messageTs);
   const acceptance = await options.accept({
     teamId: normalizedEvent.teamId,
     deliveryId,
@@ -145,6 +169,20 @@ export async function intakeSlackEvent(
     acceptance,
     ...(process.env["NODE_ENV"] === "production" ? { debugHandlerCount: handlers.size } : {}),
   });
+  await dispatchAcceptedEvents(acceptance, handlers);
+}
+
+/**
+ * Hands every accepted event to the registered triggers.
+ *
+ * @param acceptance - What the receipt store decided for this delivery
+ * @param handlers - Triggers that receive the event
+ * @returns Nothing.
+ */
+async function dispatchAcceptedEvents(
+  acceptance: ProviderEventAcceptance,
+  handlers: ReadonlySet<TriggerHandler>,
+): Promise<void> {
   const events = acceptance.status === "accepted" ? acceptance.events : [];
   await Promise.all(
     events.flatMap((acceptedEvent) => Array.from(handlers, (handler) => handler(acceptedEvent))),

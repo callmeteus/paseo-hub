@@ -9,6 +9,27 @@ import {
 /** A thread event that cannot open a case, kept only for interruption filters. */
 export const SLACK_THREAD_SIGNAL_SOURCE = "slack.thread_signal";
 
+/**
+ * A user mention in Slack message text, such as `<@U123>` or `<@U123|kevin>`.
+ *
+ * Slack delivers a mention in a thread as a plain `message` next to `app_mention` (and
+ * sometimes without it). The token is what makes that reply a mention instead of chatter.
+ */
+const SLACK_USER_MENTION = /<@[UW][A-Z0-9]+(?:\|[^>]*)?>/u;
+
+/**
+ * Whether Slack message text mentions a user.
+ *
+ * The workspace's bot user id is not known at intake, so this answers "mentions anyone".
+ * The trigger matcher still requires the mention to be the bot before an automation runs.
+ *
+ * @param text - Raw Slack message text
+ * @returns True when the text carries a user mention token
+ */
+export function mentionsSlackUser(text: string): boolean {
+  return SLACK_USER_MENTION.test(text);
+}
+
 const SlackIdSchema = z.string().min(1).max(255);
 const SlackTimestampSchema = z.string().regex(/^\d+\.\d+$/u);
 const SlackAttachmentMetadataSchema = z.object({
@@ -253,7 +274,9 @@ function slackEventDropReason(
 
   // A thread reply carries a parent timestamp. The message that opened the thread uses its own.
   if (typeof threadTs === "string" && threadTs !== event["ts"]) {
-    return "thread_reply";
+    // A reply that mentions someone is how Slack delivers a mention inside a thread.
+    // It is a mention, not thread chatter: the matcher still requires it to be the bot.
+    return mentionsSlackUser(readSlackMessageText(event)) ? undefined : "thread_reply";
   }
 
   // The message passed every refusal. Intake keeps it.
@@ -404,7 +427,7 @@ export function normalizeSlackEvent(
   if (message.data.channel_type === "mpim") return undefined;
   // A thread reply carries a parent timestamp. The message that opened the thread uses its own.
   if (message.data.thread_ts !== undefined && message.data.thread_ts !== message.data.ts) {
-    return undefined;
+    return normalizedThreadReply(envelope, message.data);
   }
   return normalizedSlackEvent(envelope, "message", message.data, {
     channel: message.data.channel,
@@ -414,6 +437,36 @@ export function normalizeSlackEvent(
     user: message.data.user,
     fromBot: message.data.bot_id !== undefined || message.data.subtype === "bot_message",
     ...(message.data.channel_type === undefined ? {} : { channelType: message.data.channel_type }),
+  });
+}
+
+/**
+ * Reads a reply that carries a parent timestamp.
+ *
+ * Slack delivers a mention inside a thread as a reply, sometimes next to `app_mention` and
+ * sometimes alone. A reply that mentions someone is that mention. Any other reply is not a
+ * case and stays out; intake keeps it as a thread signal. The matcher still requires the
+ * mention to be the bot before a trigger runs.
+ *
+ * @param envelope - Events API callback
+ * @param message - Parsed channel message
+ * @returns The mention, or undefined when the reply does not mention anyone
+ */
+function normalizedThreadReply(
+  envelope: z.infer<typeof SlackEventCallbackSchema>,
+  message: z.infer<typeof SlackChannelMessageSchema>,
+): NormalizedSlackMentionEvent | undefined {
+  if (message.thread_ts === undefined || message.thread_ts === message.ts) return undefined;
+  if (message.user === undefined) return undefined;
+  if (message.bot_id !== undefined || message.subtype === "bot_message") return undefined;
+  if (!mentionsSlackUser(readSlackMessageText(message))) return undefined;
+  return normalizedSlackEvent(envelope, "mention", message, {
+    channel: message.channel,
+    ts: message.ts,
+    eventTs: message.event_ts,
+    threadTs: message.thread_ts,
+    user: message.user,
+    ...(message.channel_type === undefined ? {} : { channelType: message.channel_type }),
   });
 }
 
