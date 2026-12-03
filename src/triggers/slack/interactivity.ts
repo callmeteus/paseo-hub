@@ -16,6 +16,7 @@ import {
   slackFeedbackRating,
   type SlackChoice,
 } from "./feedback.js";
+import { slackElicitationAction } from "./elicitation.js";
 import {
   SlackEventIntakeValidationError,
   type SlackEventIntakeOptions,
@@ -92,6 +93,20 @@ export interface SlackInteractionIntakeOptions extends SlackEventIntakeOptions {
   recordFeedback?: (this: void, input: RecordSlackFeedbackInput) => Promise<void>;
   /** Locale of the run that posted the buttons, read from its stored receipt. */
   localeFor?: (this: void, receiptId: string) => Promise<string | undefined>;
+  /**
+   * Answers a click on an MCP confirmation card: updates the card and lets the
+   * MCP call continue. The click never becomes a trigger run.
+   */
+  settleElicitation?: (this: void, input: SlackElicitationClickInput) => Promise<void>;
+}
+
+export interface SlackElicitationClickInput {
+  teamId: string;
+  channelId: string;
+  messageTs: string;
+  requestId: string;
+  decision: "allow" | "decline";
+  actor: { id: string; username?: string | undefined };
 }
 
 export interface SlackInteractionIntakeResult {
@@ -186,6 +201,28 @@ export async function intakeSlackInteraction(
     return {};
   }
   if (parsed.data.api_app_id !== options.appId) throw new SlackEventIntakeValidationError();
+  const elicitation = parsed.data.actions
+    .map((candidate) => ({ candidate, action: slackElicitationAction(candidate) }))
+    .find((item) => item.action !== undefined);
+  if (elicitation?.action !== undefined && options.settleElicitation !== undefined) {
+    // A confirmation card answers an MCP call; it is not a run of its own.
+    const action = elicitation.action;
+    return {
+      settlement: async () => {
+        await options.settleElicitation?.({
+          teamId: parsed.data.team.id,
+          channelId: parsed.data.channel.id,
+          messageTs: parsed.data.message.ts,
+          requestId: action.requestId,
+          decision: action.decision,
+          actor:
+            parsed.data.user.username === undefined
+              ? { id: parsed.data.user.id }
+              : { id: parsed.data.user.id, username: parsed.data.user.username },
+        });
+      },
+    };
+  }
   const thumb = parsed.data.actions
     .map((candidate) => slackFeedbackRating(candidate))
     .find((rating) => rating !== undefined);

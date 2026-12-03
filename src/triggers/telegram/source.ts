@@ -20,6 +20,7 @@ import {
   telegramChoiceArrival,
   telegramChoiceLabelFromMarkup,
 } from "./feedback.js";
+import { telegramElicitationAction } from "./elicitation.js";
 
 const MAX_BODY_BYTES = 1_048_576;
 
@@ -45,6 +46,17 @@ export interface CreateTelegramSourceOptions {
   choiceLabel?(value: string): string | undefined;
   /** Locale of the run that offered the buttons, read from its stored receipt. */
   localeFor?(receiptId: string): Promise<string | undefined>;
+  /** Answers a tap on an MCP confirmation card; it never becomes a run. */
+  settleElicitation?(input: TelegramElicitationClickInput): Promise<void>;
+}
+
+export interface TelegramElicitationClickInput {
+  chatId: string;
+  messageId: number;
+  requestId: string;
+  decision: "allow" | "decline";
+  actor: { id: string; username?: string | undefined; firstName?: string | undefined };
+  languageCode?: string | undefined;
 }
 
 export interface TelegramSource extends TriggerSource {
@@ -125,6 +137,27 @@ async function handleTelegramCallback(
   options: CreateTelegramSourceOptions,
 ): Promise<void> {
   if (callback.data === undefined) return;
+  const elicitation = telegramElicitationAction(callback.data);
+  if (elicitation !== undefined && options.settleElicitation !== undefined) {
+    // A confirmation card answers an MCP call; the tap is not a run of its own.
+    await options.api.answerCallbackQuery(callback.id).catch((error: unknown) => {
+      reportCodeFailure(error, "telegram.elicitation_ack", `callback ${callback.id}`);
+    });
+    await options.settleElicitation({
+      chatId: String(callback.message?.chat.id ?? callback.from.id),
+      messageId: callback.message?.message_id ?? 0,
+      requestId: elicitation.requestId,
+      decision: elicitation.decision,
+      actor:
+        callback.from.username === undefined
+          ? { id: String(callback.from.id), firstName: callback.from.first_name }
+          : { id: String(callback.from.id), username: callback.from.username },
+      ...(callback.from.language_code === undefined
+        ? {}
+        : { languageCode: callback.from.language_code }),
+    });
+    return;
+  }
   const choiceLabel = telegramChoiceLabelFromMarkup(callback.message?.reply_markup, callback.data);
   const arrival = telegramChoiceArrival({ label: choiceLabel, value: callback.data });
   // Acknowledging the tap is cosmetic. A stale or replayed callback id must not

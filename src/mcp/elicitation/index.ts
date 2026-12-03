@@ -1,0 +1,505 @@
+import { randomUUID } from "node:crypto";
+import type { Database, AgentExecutionRecord } from "../../db/types.js";
+import type { CompiledMcpServers } from "../schema.js";
+import type { HubMcpElicitationAction, HubMcpElicitationRequest } from "../../hub/protocol.js";
+import { logger } from "../../logger.js";
+import { message, type Locale } from "../../i18n/messages.js";
+
+/**
+ * MCP confirmations a Hub execution is blocked on.
+ *
+ * A Hub-owned daemon agent that asks for operator input cannot show a card on
+ * the daemon: nobody is watching it. The daemon forwards the request, the Hub
+ * posts buttons in the conversation that started the run, and the answer the
+ * person clicks goes back to the daemon so the MCP call continues.
+ *
+ * The card is the same block the Hub already uses for a choice: a text, two
+ * buttons, and a line replacing them once someone clicks.
+ */
+
+/** Default a request stays open: fifteen minutes. */
+export const DEFAULT_ELICITATION_TIMEOUT_SECONDS = 15 * 60;
+
+/** Where the card goes: the conversation that triggered the run. */
+export type ElicitationTarget =
+  | {
+      provider: "slack";
+      organizationId: string;
+      teamId: string;
+      channelId: string;
+      threadTs: string;
+      locale?: string;
+    }
+  | { provider: "telegram"; organizationId: string; chatId: string; locale?: string };
+
+/** Someone the trigger allows to answer. */
+export interface ElicitationApprovers {
+  readonly entries: readonly string[];
+}
+
+export interface ElicitationCardInput {
+  target: ElicitationTarget;
+  text: string;
+  allowLabel: string;
+  declineLabel: string;
+  requestId: string;
+}
+
+export interface ElicitationCardSettled {
+  target: ElicitationTarget;
+  messageTs: string;
+  text: string;
+  /** Line that replaces the buttons. */
+  line: string;
+}
+
+/**
+ * One provider's way of drawing the card. Slack uses Block Kit, Telegram uses
+ * an inline keyboard; everything above this interface is provider-agnostic.
+ */
+export interface ElicitationCardPoster {
+  /** Posts the card and returns the id of the message that holds the buttons. */
+  post(input: ElicitationCardInput): Promise<{ messageTs: string } | undefined>;
+  /** Replaces the buttons with the outcome line. */
+  update(input: ElicitationCardSettled): Promise<void>;
+  /** Tells one person, without changing the card, that they cannot answer. */
+  notice(input: { target: ElicitationTarget; userId: string; text: string }): Promise<void>;
+}
+
+export interface ElicitationClickInput {
+  requestId: string;
+  decision: "allow" | "decline";
+  actor: { id: string; username?: string | undefined };
+  locale?: string | undefined;
+}
+
+export interface ElicitationClickOutcome {
+  target: ElicitationTarget;
+  messageTs: string;
+  /** The card text, unchanged, so the provider can keep it above the line. */
+  text: string;
+  line: string;
+  /** Notice for a click the policy refused. */
+  notice?: string | undefined;
+}
+
+interface PendingElicitation {
+  requestId: string;
+  executionId: string;
+  daemonId: string;
+  server: string;
+  tool: string | null;
+  text: string;
+  target: ElicitationTarget;
+  messageTs: string;
+  approvers: ElicitationApprovers;
+  timer: NodeJS.Timeout;
+  settled: boolean;
+  resolve: (answer: { action: HubMcpElicitationAction; content?: Record<string, unknown> }) => void;
+}
+
+export interface ElicitationHandleInput extends HubMcpElicitationRequest {
+  daemonId: string;
+}
+
+const posters = new Map<ElicitationTarget["provider"], ElicitationCardPoster>();
+const pending = new Map<string, PendingElicitation>();
+let database: Pick<Database, "findAgentExecutionByDaemonAgent"> | undefined;
+
+/** The provider modules call this once, at registration time. */
+export function bindElicitationCards(
+  provider: ElicitationTarget["provider"],
+  poster: ElicitationCardPoster,
+): void {
+  posters.set(provider, poster);
+}
+
+/** App wiring: the service reads the execution that owns the agent from here. */
+export function connectElicitationCards(
+  source: Pick<Database, "findAgentExecutionByDaemonAgent"> | undefined,
+): void {
+  database = source;
+}
+
+/** Test hook: forgets bindings, the database, and every open card. */
+export function resetElicitationCardsForTests(): void {
+  for (const entry of pending.values()) clearTimeout(entry.timer);
+  pending.clear();
+  posters.clear();
+  database = undefined;
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+/**
+ * Reads the conversation a run came from.
+ *
+ * @param outputContext - Context the trigger stored for this execution
+ * @returns The target, or undefined when the run has no chat to answer in
+ */
+export function readElicitationTarget(outputContext: unknown): ElicitationTarget | undefined {
+  const context = record(outputContext);
+  if (context === undefined) return undefined;
+  const locale = typeof context["locale"] === "string" ? context["locale"] : undefined;
+  if (context["provider"] === "slack") {
+    const organizationId = context["organizationId"];
+    const teamId = context["teamId"];
+    const channelId = context["channelId"];
+    const threadTs = context["threadTs"];
+    if (
+      typeof organizationId !== "string" ||
+      typeof teamId !== "string" ||
+      typeof channelId !== "string" ||
+      typeof threadTs !== "string"
+    )
+      return undefined;
+    return {
+      provider: "slack",
+      organizationId,
+      teamId,
+      channelId,
+      threadTs,
+      ...(locale === undefined ? {} : { locale }),
+    };
+  }
+  if (context["provider"] === "telegram") {
+    const chatId = context["chatId"];
+    if (typeof chatId !== "string") return undefined;
+    return {
+      provider: "telegram",
+      organizationId: String(context["organizationId"] ?? ""),
+      chatId,
+      ...(locale === undefined ? {} : { locale }),
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Reads who may release this request.
+ *
+ * The trigger decides: `mcp_servers.<name>.elicitation.approvers`, with the
+ * same entries as `from_users`. Without it, only the person whose message
+ * started the run. An empty allowlist is never "anyone".
+ *
+ * @param launchIntent - Intent stored with the execution
+ * @param server - MCP server that asked
+ * @param requester - Author of the message that started the run
+ */
+export function elicitationApprovers(input: {
+  launchIntent: unknown;
+  server: string;
+  requester: { id: string; username?: string | undefined } | undefined;
+}): ElicitationApprovers {
+  const servers = record(record(input.launchIntent)?.["mcpServers"]) as
+    | CompiledMcpServers
+    | undefined;
+  const declared = servers?.[input.server];
+  const entries = declared?.elicitation?.approvers;
+  if (entries !== undefined && entries.length > 0) return { entries: [...entries] };
+  return { entries: input.requester === undefined ? [] : [input.requester.id] };
+}
+
+/** Timeout the trigger asks for, clamped to what the daemon will wait. */
+export function elicitationTimeoutSeconds(input: {
+  launchIntent: unknown;
+  server: string;
+  daemonTimeoutMs: number;
+}): number {
+  const servers = record(record(input.launchIntent)?.["mcpServers"]) as
+    | CompiledMcpServers
+    | undefined;
+  const configured = servers?.[input.server]?.elicitation?.timeoutSeconds;
+  const requested = configured ?? DEFAULT_ELICITATION_TIMEOUT_SECONDS;
+  // Answer before the daemon gives up, so its own deadline is the last resort.
+  const ceiling = Math.max(30, Math.floor(input.daemonTimeoutMs / 1000) - 30);
+  return Math.min(requested, ceiling);
+}
+
+/**
+ * Reads the author of the message that started the run.
+ *
+ * @param triggerContext - Context the trigger stored for this execution
+ */
+export function readRequester(
+  triggerContext: unknown,
+): { id: string; username?: string | undefined } | undefined {
+  const context = record(triggerContext);
+  if (context === undefined) return undefined;
+  for (const value of Object.values(context)) {
+    const provider = record(value);
+    const author = record(record(provider?.["trigger_message"])?.["author"]);
+    const id = author?.["id"];
+    if (typeof id !== "string" || id.length === 0) continue;
+    const username = author?.["username"];
+    return { id, ...(typeof username === "string" ? { username } : {}) };
+  }
+  return undefined;
+}
+
+/** Names a schema demands that two buttons cannot fill, if any. */
+export function requiredElicitationFields(requestedSchema: unknown): string[] {
+  const schema = record(requestedSchema);
+  const required = schema?.["required"];
+  if (!Array.isArray(required)) return [];
+  return required.filter((field): field is string => typeof field === "string");
+}
+
+/**
+ * Whether this person may answer.
+ *
+ * `*` opens it to the conversation; otherwise an id or username has to match.
+ */
+export function mayAnswer(
+  approvers: ElicitationApprovers,
+  actor: {
+    id: string;
+    username?: string | undefined;
+  },
+): boolean {
+  const entries = approvers.entries;
+  if (entries.length === 0) return false;
+  if (entries.includes("*")) return true;
+  if (entries.includes(actor.id)) return true;
+  return actor.username !== undefined && entries.includes(actor.username);
+}
+
+function localeOf(target: ElicitationTarget): Locale | undefined {
+  return target.locale === "pt-BR" || target.locale === "en" ? target.locale : undefined;
+}
+
+/**
+ * Answers one forwarded elicitation: posts the card and waits for the click.
+ *
+ * Every path answers the daemon: accept on release, decline on refusal, on a
+ * deadline, and when the request cannot be shown at all.
+ */
+export async function handleElicitationRequest(
+  input: ElicitationHandleInput,
+): Promise<{ action: HubMcpElicitationAction; content?: Record<string, unknown> }> {
+  const store = database;
+  if (store === undefined) return { action: "decline" };
+  const execution = await store.findAgentExecutionByDaemonAgent(input.daemonId, input.agentId);
+  if (execution === undefined) {
+    logger.warn(
+      {
+        operation: "mcp.elicitation.lookup",
+        daemonId: input.daemonId,
+        agentId: input.agentId,
+        server: input.server,
+      },
+      "MCP elicitation arrived for an agent no execution owns",
+    );
+    return { action: "decline" };
+  }
+  const target = readElicitationTarget(execution.outputContext);
+  if (target === undefined) return { action: "decline" };
+  const poster = posters.get(target.provider);
+  if (poster === undefined) return { action: "decline" };
+  const locale = localeOf(target);
+
+  const text = elicitationCardText(input, locale);
+  const messageId = input.requestId.length > 0 ? input.requestId : `elicit-${randomUUID()}`;
+
+  const fields = requiredElicitationFields(input.requestedSchema);
+  if (fields.length > 0) {
+    // A button cannot fill a field, and inventing one would be a lie.
+    await poster
+      .post({
+        target,
+        text: message(locale, "elicitation.requiredFields", { fields: fields.join(", ") }),
+        allowLabel: message(locale, "elicitation.allow"),
+        declineLabel: message(locale, "elicitation.decline"),
+        requestId: messageId,
+      })
+      .catch(() => undefined);
+    logElicitation("declined", input, execution, fields);
+    return { action: "decline" };
+  }
+
+  const posted = await poster
+    .post({
+      target,
+      text,
+      allowLabel: message(locale, "elicitation.allow"),
+      declineLabel: message(locale, "elicitation.decline"),
+      requestId: messageId,
+    })
+    .catch((error: unknown) => {
+      logger.warn(
+        {
+          operation: "mcp.elicitation.post",
+          provider: target.provider,
+          server: input.server,
+          err: error,
+        },
+        "MCP elicitation card could not be posted",
+      );
+      return undefined;
+    });
+  if (posted === undefined) {
+    logElicitation("declined", input, execution, ["card_not_posted"]);
+    return { action: "decline" };
+  }
+
+  const approvers = elicitationApprovers({
+    launchIntent: execution.launchIntent,
+    server: input.server,
+    requester: readRequester(execution.triggerContext),
+  });
+  const timeoutSeconds = elicitationTimeoutSeconds({
+    launchIntent: execution.launchIntent,
+    server: input.server,
+    daemonTimeoutMs: input.timeoutMs,
+  });
+
+  return await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      const entry = pending.get(messageId);
+      if (entry === undefined) return;
+      pending.delete(messageId);
+      entry.settled = true;
+      entry.resolve({ action: "decline" });
+      void poster
+        .update({
+          target,
+          messageTs: entry.messageTs,
+          text: entry.text,
+          line: message(locale, "elicitation.expired"),
+        })
+        .catch(() => undefined);
+      logElicitation("expired", input, execution, []);
+    }, timeoutSeconds * 1000);
+    // A timer that keeps the process alive while waiting for a person is wrong.
+    timer.unref?.();
+    pending.set(messageId, {
+      requestId: messageId,
+      executionId: execution.id,
+      daemonId: input.daemonId,
+      server: input.server,
+      tool: input.tool,
+      text,
+      target,
+      messageTs: posted.messageTs,
+      approvers,
+      timer,
+      settled: false,
+      resolve,
+    });
+    logger.info(
+      {
+        operation: "mcp.elicitation.card",
+        executionId: execution.id,
+        trigger: triggerNameOf(execution),
+        server: input.server,
+        tool: input.tool,
+        provider: target.provider,
+        timeoutSeconds,
+        approvers: approvers.entries,
+      },
+      "MCP elicitation card posted",
+    );
+  });
+}
+
+/**
+ * Applies one click to the card it belongs to.
+ *
+ * @returns The outcome for the provider to draw, or undefined when the request
+ * is unknown (it expired, was answered, or belongs to another deployment)
+ */
+export function settleElicitationClick(
+  input: ElicitationClickInput,
+): ElicitationClickOutcome | undefined {
+  const entry = pending.get(input.requestId);
+  if (entry === undefined || entry.settled) return undefined;
+  const locale = localeOf(entry.target) ?? input.locale;
+  if (!mayAnswer(entry.approvers, input.actor)) {
+    return {
+      target: entry.target,
+      messageTs: entry.messageTs,
+      text: entry.text,
+      line: "",
+      notice: message(locale, "elicitation.notApprover", {
+        approvers: entry.approvers.entries.join(", "),
+      }),
+    };
+  }
+  pending.delete(input.requestId);
+  clearTimeout(entry.timer);
+  entry.settled = true;
+  const allow = input.decision === "allow";
+  entry.resolve(allow ? { action: "accept", content: {} } : { action: "decline" });
+  logger.info(
+    {
+      operation: "mcp.elicitation.answer",
+      executionId: entry.executionId,
+      server: entry.server,
+      tool: entry.tool,
+      decision: input.decision,
+      actor: input.actor.id,
+      at: new Date().toISOString(),
+    },
+    "MCP elicitation answered",
+  );
+  return {
+    target: entry.target,
+    messageTs: entry.messageTs,
+    text: entry.text,
+    line: message(locale, allow ? "elicitation.allowed" : "elicitation.refused", {
+      user: actorLabel(input.actor, entry.target),
+    }),
+  };
+}
+
+function triggerNameOf(execution: AgentExecutionRecord): string | undefined {
+  return execution.launchIntent?.triggerName;
+}
+
+function elicitationCardText(input: ElicitationHandleInput, locale: Locale | undefined): string {
+  return input.tool === null || input.tool.length === 0
+    ? message(locale, "elicitation.cardWithoutTool", {
+        message: input.message,
+        server: input.server,
+      })
+    : message(locale, "elicitation.card", {
+        message: input.message,
+        server: input.server,
+        tool: input.tool,
+      });
+}
+
+/** Slack mentions the id; Telegram has no mention syntax in the bot text. */
+function actorLabel(
+  actor: { id: string; username?: string | undefined },
+  target: ElicitationTarget,
+): string {
+  if (target.provider === "slack") return `<@${actor.id}>`;
+  return actor.username !== undefined && actor.username.length > 0
+    ? `@${actor.username}`
+    : actor.id;
+}
+
+function logElicitation(
+  outcome: "declined" | "expired",
+  input: ElicitationHandleInput,
+  execution: AgentExecutionRecord,
+  detail: readonly string[],
+): void {
+  logger.info(
+    {
+      operation: `mcp.elicitation.${outcome}`,
+      executionId: execution.id,
+      trigger: triggerNameOf(execution),
+      server: input.server,
+      tool: input.tool,
+      detail,
+      at: new Date().toISOString(),
+    },
+    "MCP elicitation answered",
+  );
+}

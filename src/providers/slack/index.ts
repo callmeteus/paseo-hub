@@ -30,6 +30,12 @@ import { organizationBillingUrl } from "../../triggers/failure-notice.js";
 import { createSlackAttachmentResolver } from "../../triggers/slack/attachments.js";
 import { createSlackReactExecutor, reactOutputTool } from "../../triggers/slack/react.js";
 import {
+  noticeSlackElicitation,
+  settleSlackElicitationCard,
+  slackElicitationPoster,
+} from "../../triggers/slack/elicitation.js";
+import { bindElicitationCards, settleElicitationClick } from "../../mcp/elicitation/index.js";
+import {
   createSlackReadMessagesExecutor,
   readSlackMessagesTool,
   SlackReadMessagesError,
@@ -174,6 +180,36 @@ export function createSlackRegistration(
       const locale: unknown = context.locale;
       return typeof locale === "string" ? locale : undefined;
     },
+    settleElicitation: async (input) => {
+      const settled = settleElicitationClick({
+        requestId: input.requestId,
+        decision: input.decision,
+        actor: input.actor,
+      });
+      if (settled === undefined) return;
+      // A click the policy refused leaves the card alone: no line, just the notice.
+      if (settled.line.length > 0) {
+        await settleSlackElicitationCard(bot, {
+          target: settled.target,
+          messageTs: settled.messageTs,
+          text: settled.text,
+          line: settled.line,
+        }).catch((error: unknown) => {
+          reportFailure(
+            error,
+            { operation: "slack.elicitation.settle", component: "triggers", provider: "slack" },
+            { scrubValues: [] },
+          );
+        });
+      }
+      if (settled.notice !== undefined) {
+        await noticeSlackElicitation(bot, {
+          target: settled.target,
+          userId: input.actor.id,
+          text: settled.notice,
+        }).catch(() => undefined);
+      }
+    },
     recordFeedback: async (input) => {
       if (database === null) return;
       const connection = await database.findSlackConnection(input.teamId);
@@ -207,6 +243,7 @@ export function createSlackRegistration(
     });
   botHolder.current = bot;
   bindSlackAgentClient(bot);
+  bindElicitationCards("slack", slackElicitationPoster(bot));
   const connection =
     options.auth === null
       ? slackConnectionStatus(true, configuration.transport)

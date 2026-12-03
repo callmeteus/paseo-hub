@@ -1,0 +1,326 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AgentExecutionRecord } from "../../db/types.js";
+import {
+  DEFAULT_ELICITATION_TIMEOUT_SECONDS,
+  bindElicitationCards,
+  connectElicitationCards,
+  elicitationApprovers,
+  elicitationTimeoutSeconds,
+  handleElicitationRequest,
+  mayAnswer,
+  readElicitationTarget,
+  readRequester,
+  requiredElicitationFields,
+  resetElicitationCardsForTests,
+  settleElicitationClick,
+  type ElicitationCardInput,
+} from "./index.js";
+
+const slackTarget = {
+  provider: "slack" as const,
+  organizationId: "org-1",
+  teamId: "T1",
+  channelId: "C1",
+  threadTs: "111.1",
+  locale: "pt-BR",
+};
+
+function execution(overrides: Partial<AgentExecutionRecord> = {}): AgentExecutionRecord {
+  return {
+    id: "exec-1",
+    status: "running",
+    launchIntent: {
+      triggerName: "kevin-luckyops",
+      mcpServers: {
+        "luckymaker-prod": {
+          command: "node",
+          elicitation: { approvers: ["U1", "sre-devops"], timeoutSeconds: 600 },
+        },
+      },
+    },
+    triggerContext: {
+      slack: {
+        trigger_message: { author: { id: "U0AUTHOR", username: "gio" } },
+      },
+    },
+    outputContext: slackTarget,
+    ...overrides,
+  } as unknown as AgentExecutionRecord;
+}
+
+function posterStub() {
+  return {
+    post: vi.fn(async (_input: ElicitationCardInput) => ({ messageTs: "900.1" })),
+    update: vi.fn(async () => undefined),
+    notice: vi.fn(async () => undefined),
+  };
+}
+
+describe("elicitation policy", () => {
+  it("defaults to the person whose message started the run", () => {
+    expect(
+      elicitationApprovers({
+        launchIntent: { mcpServers: {} },
+        server: "local",
+        requester: { id: "U0AUTHOR" },
+      }),
+    ).toEqual({ entries: ["U0AUTHOR"] });
+  });
+
+  it("reads the approvers the trigger declared", () => {
+    expect(
+      elicitationApprovers({
+        launchIntent: execution().launchIntent,
+        server: "luckymaker-prod",
+        requester: { id: "U0AUTHOR" },
+      }),
+    ).toEqual({ entries: ["U1", "sre-devops"] });
+  });
+
+  it("has nobody to allow when the run has no author", () => {
+    const approvers = elicitationApprovers({
+      launchIntent: {},
+      server: "local",
+      requester: undefined,
+    });
+    expect(approvers.entries).toEqual([]);
+    expect(mayAnswer(approvers, { id: "U1" })).toBe(false);
+  });
+
+  it("matches an id, a username, or *", () => {
+    expect(mayAnswer({ entries: ["U1"] }, { id: "U1" })).toBe(true);
+    expect(mayAnswer({ entries: ["sre-devops"] }, { id: "U9", username: "sre-devops" })).toBe(true);
+    expect(mayAnswer({ entries: ["*"] }, { id: "U9" })).toBe(true);
+    expect(mayAnswer({ entries: ["U1"] }, { id: "U2", username: "other" })).toBe(false);
+  });
+
+  it("keeps the configured timeout under what the daemon will wait", () => {
+    expect(
+      elicitationTimeoutSeconds({
+        launchIntent: execution().launchIntent,
+        server: "luckymaker-prod",
+        daemonTimeoutMs: 1_200_000,
+      }),
+    ).toBe(600);
+    expect(
+      elicitationTimeoutSeconds({
+        launchIntent: {},
+        server: "local",
+        daemonTimeoutMs: 1_200_000,
+      }),
+    ).toBe(DEFAULT_ELICITATION_TIMEOUT_SECONDS);
+    expect(
+      elicitationTimeoutSeconds({
+        launchIntent: execution().launchIntent,
+        server: "luckymaker-prod",
+        daemonTimeoutMs: 90_000,
+      }),
+    ).toBe(60);
+  });
+
+  it("names the fields a button cannot fill", () => {
+    expect(
+      requiredElicitationFields({
+        type: "object",
+        properties: { duration: { enum: ["8h"] } },
+        required: ["duration"],
+      }),
+    ).toEqual(["duration"]);
+    expect(requiredElicitationFields({ type: "object", properties: {} })).toEqual([]);
+  });
+
+  it("reads the conversation and the requester from the stored contexts", () => {
+    expect(readElicitationTarget(slackTarget)).toEqual(slackTarget);
+    expect(readElicitationTarget({ provider: "discord" })).toBeUndefined();
+    expect(readRequester(execution().triggerContext)).toEqual({ id: "U0AUTHOR", username: "gio" });
+    expect(
+      readRequester({
+        telegram: { trigger_message: { author: { id: "42", username: "gio" } } },
+      }),
+    ).toEqual({ id: "42", username: "gio" });
+  });
+});
+
+describe("elicitation cards", () => {
+  afterEach(() => resetElicitationCardsForTests());
+
+  it("posts the card and accepts when the approver releases", async () => {
+    const poster = posterStub();
+    bindElicitationCards("slack", poster);
+    connectElicitationCards({
+      findAgentExecutionByDaemonAgent: async () => execution(),
+    });
+
+    const answer = handleElicitationRequest({
+      daemonId: "daemon-1",
+      requestId: "req-1",
+      agentId: "agent-1",
+      server: "luckymaker-prod",
+      tool: "lm_prod_ssh_exec",
+      message: "Run `hostname` on prod-1?",
+      requestedSchema: { type: "object", properties: {} },
+      timeoutMs: 1_200_000,
+    });
+
+    await vi.waitFor(() => expect(poster.post).toHaveBeenCalled());
+    const posted = poster.post.mock.calls[0]![0];
+    expect(posted.text).toContain("Run `hostname` on prod-1?");
+    expect(posted.text).toContain("luckymaker-prod");
+    expect(posted.text).toContain("lm_prod_ssh_exec");
+    expect(posted.allowLabel).toBe("Liberar");
+    expect(posted.declineLabel).toBe("Recusar");
+
+    const settled = settleElicitationClick({
+      requestId: "req-1",
+      decision: "allow",
+      actor: { id: "U1" },
+    });
+    expect(settled?.line).toBe("<@U1> liberou");
+    await expect(answer).resolves.toEqual({ action: "accept", content: {} });
+  });
+
+  it("declines when the approver refuses", async () => {
+    const poster = posterStub();
+    bindElicitationCards("slack", poster);
+    connectElicitationCards({ findAgentExecutionByDaemonAgent: async () => execution() });
+
+    const answer = handleElicitationRequest({
+      daemonId: "daemon-1",
+      requestId: "req-2",
+      agentId: "agent-1",
+      server: "luckymaker-prod",
+      tool: null,
+      message: "Run the migration?",
+      requestedSchema: {},
+      timeoutMs: 1_200_000,
+    });
+    await vi.waitFor(() => expect(poster.post).toHaveBeenCalled());
+    // Without a tool the card still names the server.
+    expect(poster.post.mock.calls[0]![0].text).not.toContain("Ferramenta");
+
+    settleElicitationClick({ requestId: "req-2", decision: "decline", actor: { id: "U1" } });
+    await expect(answer).resolves.toEqual({ action: "decline" });
+  });
+
+  it("refuses a click from someone the trigger did not allow", async () => {
+    const poster = posterStub();
+    bindElicitationCards("slack", poster);
+    connectElicitationCards({ findAgentExecutionByDaemonAgent: async () => execution() });
+
+    const answer = handleElicitationRequest({
+      daemonId: "daemon-1",
+      requestId: "req-3",
+      agentId: "agent-1",
+      server: "luckymaker-prod",
+      tool: "lm_prod_exec",
+      message: "Run it?",
+      requestedSchema: {},
+      timeoutMs: 1_200_000,
+    });
+    await vi.waitFor(() => expect(poster.post).toHaveBeenCalled());
+
+    const refused = settleElicitationClick({
+      requestId: "req-3",
+      decision: "allow",
+      actor: { id: "U9", username: "stranger" },
+    });
+    expect(refused?.notice).toContain("Só U1, sre-devops pode responder");
+    expect(refused?.line).toBe("");
+    // Still waiting: the card was not settled by a stranger.
+    const later = settleElicitationClick({
+      requestId: "req-3",
+      decision: "allow",
+      actor: { id: "U1" },
+    });
+    expect(later?.line).toBe("<@U1> liberou");
+    await expect(answer).resolves.toEqual({ action: "accept", content: {} });
+  });
+
+  it("declines a request whose schema needs fields, and says why", async () => {
+    const poster = posterStub();
+    bindElicitationCards("slack", poster);
+    connectElicitationCards({ findAgentExecutionByDaemonAgent: async () => execution() });
+
+    const answer = await handleElicitationRequest({
+      daemonId: "daemon-1",
+      requestId: "req-4",
+      agentId: "agent-1",
+      server: "luckymaker-prod",
+      tool: "lm_prod_ssh_grant",
+      message: "Pick a grant duration",
+      requestedSchema: { type: "object", properties: {}, required: ["duration"] },
+      timeoutMs: 1_200_000,
+    });
+    expect(answer).toEqual({ action: "decline" });
+    expect(poster.post.mock.calls[0]![0].text).toContain("duration");
+    expect(
+      settleElicitationClick({ requestId: "req-4", decision: "allow", actor: { id: "U1" } }),
+    ).toBeUndefined();
+  });
+
+  it("declines what nobody answers before the deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const poster = posterStub();
+      bindElicitationCards("slack", poster);
+      connectElicitationCards({ findAgentExecutionByDaemonAgent: async () => execution() });
+
+      const answer = handleElicitationRequest({
+        daemonId: "daemon-1",
+        requestId: "req-5",
+        agentId: "agent-1",
+        server: "luckymaker-prod",
+        tool: "lm_prod_exec",
+        message: "Run it?",
+        requestedSchema: {},
+        timeoutMs: 1_200_000,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(poster.post).toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(600_000);
+      await expect(answer).resolves.toEqual({ action: "decline" });
+      expect(poster.update).toHaveBeenCalledWith(
+        expect.objectContaining({ line: "Expirou sem resposta" }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("declines when the agent belongs to no execution", async () => {
+    bindElicitationCards("slack", posterStub());
+    connectElicitationCards({ findAgentExecutionByDaemonAgent: async () => undefined });
+    await expect(
+      handleElicitationRequest({
+        daemonId: "daemon-1",
+        requestId: "req-6",
+        agentId: "unknown",
+        server: "local",
+        tool: null,
+        message: "confirm",
+        requestedSchema: {},
+        timeoutMs: 60_000,
+      }),
+    ).resolves.toEqual({ action: "decline" });
+  });
+
+  it("declines in a conversation the Hub cannot draw in", async () => {
+    bindElicitationCards("slack", posterStub());
+    connectElicitationCards({
+      findAgentExecutionByDaemonAgent: async () =>
+        execution({ outputContext: { provider: "discord" } as never }),
+    });
+    await expect(
+      handleElicitationRequest({
+        daemonId: "daemon-1",
+        requestId: "req-7",
+        agentId: "agent-1",
+        server: "local",
+        tool: null,
+        message: "confirm",
+        requestedSchema: {},
+        timeoutMs: 60_000,
+      }),
+    ).resolves.toEqual({ action: "decline" });
+  });
+});

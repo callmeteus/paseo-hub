@@ -45,6 +45,24 @@ export interface MessageCatalog {
   "outbound.rawUserId": (params: MessageParams) => string;
   /** Line replacing a button card after someone clicks one of its buttons. */
   "choice.chosen": (params: MessageParams) => string;
+  /** Card asking a person to release one MCP confirmation. */
+  "elicitation.card": (params: MessageParams) => string;
+  /** Same card when the daemon did not report which tool is calling. */
+  "elicitation.cardWithoutTool": (params: MessageParams) => string;
+  /** Button that lets the MCP call continue. */
+  "elicitation.allow": (params: MessageParams) => string;
+  /** Button that ends the MCP call. */
+  "elicitation.decline": (params: MessageParams) => string;
+  /** Line replacing the buttons after the person released the call. */
+  "elicitation.allowed": (params: MessageParams) => string;
+  /** Line replacing the buttons after the person refused the call. */
+  "elicitation.refused": (params: MessageParams) => string;
+  /** Line replacing the buttons when the deadline passed. */
+  "elicitation.expired": (params: MessageParams) => string;
+  /** Answer to a click from someone the trigger did not allow. */
+  "elicitation.notApprover": (params: MessageParams) => string;
+  /** Card shown instead of a confirmation the buttons cannot fill. */
+  "elicitation.requiredFields": (params: MessageParams) => string;
   /** State line the Hub appends to a final reply from configured structured fields. */
   "contract.stateLine": (params: MessageParams) => string;
   /** Agent-facing guidance when a final reply is missing configured fields. */
@@ -141,6 +159,20 @@ export const en: MessageCatalog = {
   "outbound.rawUserId": (params) =>
     `The id ${text(params, "id")} is loose in the text. Use the person's name or the mention <@${text(params, "id")}>.`,
   "choice.chosen": (params) => `${text(params, "user")} chose "${text(params, "choice")}"`,
+  "elicitation.card": (params) =>
+    `${text(params, "message")}\n\nTool server: ${text(params, "server")}\nTool: ${text(params, "tool")}`,
+  "elicitation.cardWithoutTool": (params) =>
+    `${text(params, "message")}\n\nTool server: ${text(params, "server")}`,
+  "elicitation.allow": () => "Release",
+  "elicitation.decline": () => "Refuse",
+  "elicitation.allowed": (params) => `${text(params, "user")} released it`,
+  "elicitation.refused": (params) => `${text(params, "user")} refused it`,
+  "elicitation.expired": () => "Expired without an answer",
+  "elicitation.notApprover": (params) =>
+    `Only ${text(params, "approvers")} can answer this request.`,
+  "elicitation.requiredFields": (params) =>
+    `This request needs ${text(params, "fields")}, and a button cannot fill that in. It was refused.`,
+
   "contract.stateLine": (params) =>
     `State: ${String(params["state"] ?? "")}. Pull requests: ${String(params["links"] ?? "")}. Evidence: ${String(params["evidence"] ?? "")}.`,
   "contract.missingFields": (params) =>
@@ -232,6 +264,20 @@ export const ptBR: MessageCatalog = {
   "outbound.rawUserId": (params) =>
     `O id ${text(params, "id")} está solto no texto. Use o nome da pessoa ou a menção <@${text(params, "id")}>.`,
   "choice.chosen": (params) => `${text(params, "user")} escolheu "${text(params, "choice")}"`,
+  "elicitation.card": (params) =>
+    `${text(params, "message")}\n\nServidor de ferramentas: ${text(params, "server")}\nFerramenta: ${text(params, "tool")}`,
+  "elicitation.cardWithoutTool": (params) =>
+    `${text(params, "message")}\n\nServidor de ferramentas: ${text(params, "server")}`,
+  "elicitation.allow": () => "Liberar",
+  "elicitation.decline": () => "Recusar",
+  "elicitation.allowed": (params) => `${text(params, "user")} liberou`,
+  "elicitation.refused": (params) => `${text(params, "user")} recusou`,
+  "elicitation.expired": () => "Expirou sem resposta",
+  "elicitation.notApprover": (params) =>
+    `Só ${text(params, "approvers")} pode responder este pedido.`,
+  "elicitation.requiredFields": (params) =>
+    `Este pedido precisa de ${text(params, "fields")}, e um botão não preenche isso. Foi recusado.`,
+
   "contract.stateLine": (params) =>
     `Estado: ${String(params["state"] ?? "")}. Pull requests: ${String(params["links"] ?? "")}. Evidência: ${String(params["evidence"] ?? "")}.`,
   "contract.missingFields": (params) =>
@@ -313,6 +359,15 @@ export const MESSAGE_KEYS: readonly MessageKey[] = [
   "outbound.invalidMention",
   "outbound.rawUserId",
   "choice.chosen",
+  "elicitation.card",
+  "elicitation.cardWithoutTool",
+  "elicitation.allow",
+  "elicitation.decline",
+  "elicitation.allowed",
+  "elicitation.refused",
+  "elicitation.expired",
+  "elicitation.notApprover",
+  "elicitation.requiredFields",
   "contract.stateLine",
   "contract.missingFields",
   "contract.invalidState",

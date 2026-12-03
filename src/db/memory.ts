@@ -1915,6 +1915,15 @@ class MemoryDatabase implements Database {
     return this.agentExecutions.get(id);
   }
 
+  async findAgentExecutionByDaemonAgent(
+    daemonId: string,
+    agentId: string,
+  ): Promise<AgentExecutionRecord | undefined> {
+    return [...this.agentExecutions.values()]
+      .filter((execution) => execution.daemonId === daemonId && execution.daemonAgentId === agentId)
+      .sort((left, right) => right.startedAt.getTime() - left.startedAt.getTime())[0];
+  }
+
   async setAgentExecutionReactionState(
     executionId: string,
     reactionState: JsonValue | null,

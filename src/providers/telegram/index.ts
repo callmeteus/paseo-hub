@@ -9,6 +9,10 @@ import {
 } from "../../connections/shared.js";
 import { createTelegramBotApi, type TelegramBotApi } from "./client.js";
 import { createTelegramSource, telegramWebhookUrl } from "../../triggers/telegram/source.js";
+import { telegramElicitationPoster } from "../../triggers/telegram/elicitation.js";
+import { editTelegramText, sendTelegramText } from "../../triggers/telegram/markdown.js";
+import { localeFromLanguageCode } from "../../i18n/messages.js";
+import { bindElicitationCards, settleElicitationClick } from "../../mcp/elicitation/index.js";
 import { createTelegramTriggerProvider } from "../../triggers/telegram/provider.js";
 import {
   createTelegramOutputExecutor,
@@ -107,8 +111,49 @@ export function createTelegramRegistration(
     }
   })();
 
+  bindElicitationCards("telegram", telegramElicitationPoster(api));
+
   const webhookUrl = telegramWebhookUrl(options.publicBaseUrl);
   const source = createTelegramSource({
+    settleElicitation: async (input) => {
+      const settled = settleElicitationClick({
+        requestId: input.requestId,
+        decision: input.decision,
+        actor:
+          input.actor.username === undefined
+            ? { id: input.actor.id }
+            : { id: input.actor.id, username: input.actor.username },
+        ...(input.languageCode === undefined
+          ? {}
+          : { locale: localeFromLanguageCode(input.languageCode) }),
+      });
+      if (settled === undefined) return;
+      // A click the policy refused leaves the card alone: no line, just the notice.
+      if (settled.line.length > 0) {
+        await editTelegramText(api, {
+          chatId: input.chatId,
+          messageId: input.messageId,
+          text: `${settled.text}\n\n${settled.line}`,
+          replyMarkup: { inline_keyboard: [] },
+        }).catch((error: unknown) => {
+          reportFailure(
+            error,
+            {
+              operation: "telegram.elicitation.settle",
+              component: "triggers",
+              provider: "telegram",
+            },
+            { scrubValues: [] },
+          );
+        });
+      }
+      if (settled.notice !== undefined) {
+        // Telegram has no ephemeral text, so the refusal is a short reply.
+        await sendTelegramText(api, { chatId: input.chatId, text: settled.notice }).catch(
+          () => undefined,
+        );
+      }
+    },
     getBotUsername: () => botUsername,
     getBotId: () => botId,
     ...(configuration.secretToken === undefined ? {} : { secretToken: configuration.secretToken }),

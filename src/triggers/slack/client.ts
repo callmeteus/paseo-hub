@@ -131,6 +131,10 @@ export interface SlackThreadReadResult {
 }
 
 export interface SlackBotClient {
+  /**
+   * Posts a message. The result carries `ts` when the app needs to edit that
+   * message later, such as an elicitation card.
+   */
   sendMessage(input: {
     organizationId: string;
     teamId: string;
@@ -139,6 +143,17 @@ export interface SlackBotClient {
     content: string;
     /** Block Kit on the message. Choice buttons use this when no stream is open. */
     blocks?: readonly Record<string, unknown>[];
+  }): Promise<SlackApiResult | void>;
+  /**
+   * Answers one person in a channel only they see. A click the policy refuses
+   * uses this instead of changing the card.
+   */
+  postEphemeral?(input: {
+    organizationId: string;
+    teamId: string;
+    channelId: string;
+    userId: string;
+    content: string;
   }): Promise<void>;
   addReaction(input: {
     organizationId: string;
@@ -911,12 +926,20 @@ export function createSlackBotClient(options: {
 
   return {
     sendMessage: (input) =>
-      call(input.organizationId, input.teamId, "chat.postMessage", {
+      postAgentJson(input.organizationId, input.teamId, "chat.postMessage", {
         channel: input.channelId,
         thread_ts: input.threadTs,
         text: input.content,
         ...(input.blocks === undefined ? {} : { blocks: input.blocks }),
       }),
+    postEphemeral: async (input) => {
+      const result = await postAgentJson(input.organizationId, input.teamId, "chat.postEphemeral", {
+        channel: input.channelId,
+        user: input.userId,
+        text: input.content,
+      });
+      if (!result.ok) throw new Error(`Slack API ${result.error ?? "unknown_error"}`);
+    },
     setAssistantStatus,
     setAgentSessionStatus,
     renameAgentSession,

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { access, appendFile, mkdir, rename, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { join } from "node:path";
+
 import { Readable, Writable } from "node:stream";
 import { pathToFileURL } from "node:url";
 
@@ -55,6 +57,12 @@ class PhaseFiveAgent {
     const executionArgs = sessionExecutionId ? { executionId: sessionExecutionId } : {};
     let replySucceeded = null;
     let duplicateRejected = null;
+    let elicitation = null;
+    if (service === "mcp-elicitation") {
+      // The daemon hands ACP a shim per MCP server. Start it like a real agent
+      // would and call the tool that asks the person for confirmation.
+      elicitation = await callElicitingTool(params.mcpServers, "confirm");
+    }
     if (service === "mcp-capability" && this.hubMcp) {
       await initializeMcp(this.hubMcp);
       const reply = await callMcp(this.hubMcp, 2, "tools/call", {
@@ -78,6 +86,7 @@ class PhaseFiveAgent {
         completionUrl: this.hubMcp?.url ?? null,
         replySucceeded,
         duplicateRejected,
+        elicitation,
         secretCompletionEnvPresent: [
           "PASEO_HUB_EXECUTION_ID",
           "PASEO_HUB_EXECUTION_DONE_URL",
@@ -117,6 +126,39 @@ class PhaseFiveAgent {
       if (finish.result?.isError) throw new Error(JSON.stringify(finish));
     } else if (this.hubMcp) await scheduleHubCompletion(this.hubMcp);
     return { stopReason: "end_turn" };
+  }
+}
+
+// Starts the ACP-provided stdio shim and calls one tool on it. The shim is what
+// advertises elicitation, so the confirmation request reaches Paseo.
+async function callElicitingTool(servers, toolName) {
+  const entry = servers?.find((server) => server.name === "local");
+  if (!entry) return { error: "no local MCP server was offered" };
+  // The installed tree owns the MCP SDK; resolve it from there, the way the
+  // daemon itself would.
+  const root = requiredDirectoryEnvironment("HUB_E2E_MCP_SDK");
+  const requireFromRoot = createRequire(join(root, "package.json"));
+  const { Client } = requireFromRoot("@modelcontextprotocol/sdk/client/index.js");
+  const { StdioClientTransport } = requireFromRoot("@modelcontextprotocol/sdk/client/stdio.js");
+  const env = Object.fromEntries((entry.env ?? []).map((item) => [item.name, item.value]));
+  const client = new Client({ name: "hub-e2e-agent", version: "1.0.0" });
+  const transport = new StdioClientTransport({
+    command: entry.command,
+    args: entry.args ?? [],
+    env,
+    stderr: "pipe",
+  });
+  try {
+    await client.connect(transport);
+    const result = await client.callTool({ name: toolName, arguments: {} });
+    return {
+      isError: result.isError === true,
+      text: result.content?.find((item) => item.type === "text")?.text ?? null,
+    };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  } finally {
+    await client.close().catch(() => undefined);
   }
 }
 
@@ -196,6 +238,10 @@ function requiredEnvironment(name) {
   const value = process.env[name];
   if (!value) throw new Error(`${name} is required`);
   return value;
+}
+
+function requiredDirectoryEnvironment(name) {
+  return requiredEnvironment(name);
 }
 
 const output = Writable.toWeb(process.stdout);

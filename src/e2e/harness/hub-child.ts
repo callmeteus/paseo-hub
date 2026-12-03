@@ -24,8 +24,90 @@ import { parseProjectConfiguration, ProjectConfigurationStore } from "../../conf
 import { hashTemplate, UNLIMITED_TEMPLATE } from "../../entitlements/catalog.js";
 import { configurationBundleFixture } from "../../test-utils/configuration-bundle.js";
 import { agentFailureNotice, missingBillingUrl } from "../../triggers/failure-notice.js";
+import type { SlackBotClient } from "../../triggers/slack/client.js";
+import { createSlackInteractivitySource } from "../../triggers/slack/interactivity.js";
+import {
+  noticeSlackElicitation,
+  settleSlackElicitationCard,
+  slackElicitationPoster,
+} from "../../triggers/slack/elicitation.js";
+import { bindElicitationCards, settleElicitationClick } from "../../mcp/elicitation/index.js";
+import {
+  SLACK_E2E_APP_ID,
+  SLACK_E2E_CARD_TS,
+  SLACK_E2E_CHANNEL_ID,
+  SLACK_E2E_SIGNING_SECRET,
+  SLACK_E2E_TEAM_ID,
+} from "./slack-fixture.js";
 
 const E2E_PROJECT_ID = "00000000-0000-4000-8000-000000000001";
+
+/**
+ * The Slack surface the child mounts. The bot client records every card instead
+ * of calling Slack, and the interactivity source is the real intake, so a click
+ * travels the same path a person's click does.
+ */
+function fakeSlackClient(outputFile: string): SlackBotClient {
+  let sequence = 1;
+  const record = (value: Record<string, unknown>): Promise<void> =>
+    appendFile(outputFile, `${JSON.stringify(value)}\n`);
+  const client = {
+    async sendMessage(input: {
+      organizationId: string;
+      teamId: string;
+      channelId: string;
+      threadTs: string;
+      content: string;
+      blocks?: readonly Record<string, unknown>[];
+    }) {
+      const ts = `1700000000.0009${String(sequence++).padStart(2, "0")}`;
+      await record({
+        type: "slack_message",
+        ts,
+        teamId: input.teamId,
+        channelId: input.channelId,
+        threadTs: input.threadTs,
+        text: input.content,
+        blocks: input.blocks ?? [],
+      });
+      return { ok: true, ts, channel: input.channelId };
+    },
+    async updateMessage(input: {
+      organizationId: string;
+      teamId: string;
+      channelId: string;
+      messageTs: string;
+      text: string;
+      blocks: readonly Record<string, unknown>[];
+    }) {
+      await record({
+        type: "slack_update",
+        messageTs: input.messageTs,
+        channelId: input.channelId,
+        text: input.text,
+        blocks: input.blocks,
+      });
+      return { ok: true };
+    },
+    async postEphemeral(input: {
+      organizationId: string;
+      teamId: string;
+      channelId: string;
+      userId: string;
+      content: string;
+    }) {
+      await record({
+        type: "slack_ephemeral",
+        channelId: input.channelId,
+        userId: input.userId,
+        text: input.content,
+      });
+    },
+    addReaction: async () => undefined,
+    removeReaction: async () => undefined,
+  };
+  return client as unknown as SlackBotClient;
+}
 
 async function main(): Promise<void> {
   const databaseUrl = requiredEnvironment("DATABASE_URL");
@@ -148,6 +230,34 @@ async function main(): Promise<void> {
     sourceEvidence: { kind: "harness-seed", userId: "hub-e2e" },
   });
   await configuration.activate(config.id);
+  const slackBot = fakeSlackClient(outputFile);
+  bindElicitationCards("slack", slackElicitationPoster(slackBot));
+  const slackInteractivity = createSlackInteractivitySource({
+    appId: SLACK_E2E_APP_ID,
+    signingSecret: SLACK_E2E_SIGNING_SECRET,
+    accept: () => Promise.reject(new Error("an elicitation click is not a provider event")),
+    settleElicitation: async (input) => {
+      const settled = settleElicitationClick({
+        requestId: input.requestId,
+        decision: input.decision,
+        actor: input.actor,
+      });
+      if (settled === undefined) return;
+      await settleSlackElicitationCard(slackBot, {
+        target: settled.target,
+        messageTs: settled.messageTs,
+        text: settled.text,
+        line: settled.line,
+      });
+      if (settled.notice !== undefined) {
+        await noticeSlackElicitation(slackBot, {
+          target: settled.target,
+          userId: input.actor.id,
+          text: settled.notice,
+        });
+      }
+    },
+  });
   const resources = new OrganizationResources(database);
   const executionAuthority = createExecutionAuthority({
     database,
@@ -191,6 +301,62 @@ async function main(): Promise<void> {
           },
     outputRegistry: outputs,
     providers: [
+      {
+        name: "slack",
+        eventNames: ["e2e.slack"],
+        async match(trigger) {
+          const activeConfiguration = await database.findActiveProjectConfiguration(E2E_PROJECT_ID);
+          const compiledConfiguration =
+            activeConfiguration === undefined
+              ? undefined
+              : parseProjectConfiguration(activeConfiguration);
+          const dispatchDaemon = (
+            await database.listDaemonsForOrganization(trigger.organizationId)
+          )[0];
+          if (
+            dispatchDaemon === undefined ||
+            activeConfiguration === undefined ||
+            compiledConfiguration === undefined
+          )
+            return [];
+          return [
+            {
+              triggerName: "e2e-slack",
+              triggerContext: {
+                provider: "slack",
+                slack: {
+                  trigger_message: {
+                    teamId: SLACK_E2E_TEAM_ID,
+                    channelId: SLACK_E2E_CHANNEL_ID,
+                    messageTs: SLACK_E2E_CARD_TS,
+                    thread: null,
+                    author: { id: "phase-five-operator" },
+                  },
+                },
+                locale: "pt-BR",
+              },
+              outputContext: {
+                provider: "slack",
+                organizationId,
+                teamId: SLACK_E2E_TEAM_ID,
+                channelId: SLACK_E2E_CHANNEL_ID,
+                threadTs: SLACK_E2E_CARD_TS,
+                messageTs: SLACK_E2E_CARD_TS,
+                locale: "pt-BR",
+              },
+              configurationRevisionId: activeConfiguration.id,
+              projectId: E2E_PROJECT_ID,
+              hubConfig: compiledConfiguration,
+              conversation: { key: "e2e:slack-elicitation", label: "Slack thread" },
+              invocation: {
+                status: "accepted",
+                prompt: "Deploy mcp-elicitation for phase-five-operator",
+                inputs: {},
+              },
+            },
+          ];
+        },
+      },
       {
         name: "discord",
         eventNames: ["e2e.discord"],
@@ -291,7 +457,10 @@ async function main(): Promise<void> {
     billingOverview: () => Promise.reject(new Error("billing is not configured")),
     billingCheckout: () => Promise.reject(new Error("billing is not configured")),
     billingPortal: () => Promise.reject(new Error("billing is not configured")),
-    providerRequest: () => Promise.resolve(new Response("Not Found", { status: 404 })),
+    providerRequest: (name, request) =>
+      name === "slack.interactivity"
+        ? slackInteractivity.handle(request)
+        : Promise.resolve(new Response("Not Found", { status: 404 })),
     async stop() {
       await hub?.stop();
       await auth.close();

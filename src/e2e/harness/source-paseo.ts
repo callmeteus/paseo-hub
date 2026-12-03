@@ -202,6 +202,11 @@ export class SourcePaseo {
     return this.daemonOutput.some((line) => /relay.+(?:connect|dial|socket)/iu.test(line));
   }
 
+  /** Everything the daemon wrote, for a failing run's diagnostic. */
+  daemonLog(): string {
+    return this.daemonOutput.join("");
+  }
+
   async stop(): Promise<SourcePaseoStopEvidence> {
     const startedAt = performance.now();
     await stopProcess(this.cli);
