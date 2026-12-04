@@ -20,18 +20,28 @@ const slackTarget = {
   threadTs: "111.1",
 };
 
+const card = {
+  title: "Run hostname on prod-1?",
+  body: "The service comes back up.",
+  details: "uptime\n\nTool server: prod\nTool: remote_exec",
+  detailsLabel: "Technical details",
+  showDetailsLabel: "Technical details",
+  hideDetailsLabel: "Hide details",
+  allowLabel: "Liberar",
+  declineLabel: "Recusar",
+  requestId: "req-1",
+};
+
 describe("Slack elicitation cards", () => {
-  it("puts the confirmation and two buttons in one card", () => {
-    const blocks = slackElicitationBlocks({
-      text: "Run `hostname` on prod-1?\n\nTool server: prod",
-      allowLabel: "Liberar",
-      declineLabel: "Recusar",
-      requestId: "req-1",
-    });
+  it("shows the lay summary and keeps the command behind a button", () => {
+    const blocks = slackElicitationBlocks(card);
     assert.deepEqual(
       blocks.map((block) => block["type"]),
       ["section", "actions"],
     );
+    assert.match(JSON.stringify(blocks[0]), /\*Run hostname on prod-1\?\*/);
+    assert.match(JSON.stringify(blocks[0]), /The service comes back up/);
+    assert.doesNotMatch(JSON.stringify(blocks[0]), /remote_exec/);
     const actions = blocks[1];
     assert.ok(isRecord(actions));
     const elements = actions["elements"];
@@ -44,8 +54,17 @@ describe("Slack elicitation cards", () => {
       [
         ["paseo_elicit_allow", { type: "plain_text", text: "Liberar" }, "req-1"],
         ["paseo_elicit_decline", { type: "plain_text", text: "Recusar" }, "req-1"],
+        ["paseo_elicit_details", { type: "plain_text", text: "Technical details" }, "req-1"],
       ],
     );
+  });
+
+  it("opens the command when the details button was pressed", () => {
+    const blocks = slackElicitationBlocks({ ...card, expanded: true });
+    assert.equal(blocks[1]?.["type"], "section");
+    assert.match(JSON.stringify(blocks[1]), /remote_exec/);
+    assert.match(JSON.stringify(blocks[2]), /paseo_elicit_details/);
+    assert.match(JSON.stringify(blocks[2]), /Hide details/);
   });
 
   it("reads a click back to its request and decision", () => {
@@ -57,12 +76,20 @@ describe("Slack elicitation cards", () => {
       slackElicitationAction({ action_id: "paseo_elicit_decline", value: "req-1" }),
       { requestId: "req-1", decision: "decline" },
     );
+    assert.deepEqual(
+      slackElicitationAction({ action_id: "paseo_elicit_details", value: "req-1" }),
+      { requestId: "req-1", decision: "details" },
+    );
     assert.equal(slackElicitationAction({ action_id: "paseo_choice_0", value: "ship" }), undefined);
     assert.equal(slackElicitationAction({ action_id: "paseo_elicit_allow" }), undefined);
   });
 
   it("replaces the buttons with the outcome line", () => {
-    const blocks = slackSettledBlocks("Run it?", "<@U1> liberou");
+    const blocks = slackSettledBlocks(
+      { title: "Run it?", body: "The service comes back up." },
+      "<@U1> liberou",
+    );
+    assert.match(JSON.stringify(blocks), /The service comes back up/);
     assert.deepEqual(
       blocks.map((block) => block["type"]),
       ["section", "context"],
@@ -84,6 +111,7 @@ describe("Slack elicitation cards", () => {
     const posted = await slackElicitationPoster(client).post({
       target: slackTarget,
       text: "Run it?",
+      ...card,
       allowLabel: "Liberar",
       declineLabel: "Recusar",
       requestId: "req-1",
@@ -103,6 +131,8 @@ describe("Slack elicitation cards", () => {
       target: slackTarget,
       messageTs: "900.1",
       text: "Run it?",
+      title: "Run it?",
+      body: "",
       line: "<@U1> liberou",
     });
   });

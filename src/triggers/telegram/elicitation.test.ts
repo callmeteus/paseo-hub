@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { telegramElicitationAction, telegramElicitationKeyboard } from "./elicitation.js";
+import {
+  telegramElicitationAction,
+  telegramElicitationHtml,
+  telegramElicitationKeyboard,
+  telegramElicitationPlain,
+} from "./elicitation.js";
 
 describe("Telegram elicitation cards", () => {
   it("keeps the callback data short enough for Telegram", () => {
@@ -12,6 +17,25 @@ describe("Telegram elicitation cards", () => {
     });
     for (const button of keyboard.inline_keyboard[0] ?? [])
       assert.ok(button.callback_data.length <= 64);
+  });
+
+  it("bolds the title and folds the command in an expandable quote", () => {
+    const html = telegramElicitationHtml({
+      title: "Restart the app?",
+      body: "The service comes back up.",
+      details: "uptime",
+      detailsLabel: "Technical details",
+    });
+    assert.match(html, /^<b>Restart the app\?<\/b>/);
+    assert.match(html, /The service comes back up/);
+    assert.match(html, /<blockquote expandable>uptime<\/blockquote>/);
+    const plain = telegramElicitationPlain({
+      title: "Restart the app?",
+      body: "The service comes back up.",
+      details: "uptime",
+      detailsLabel: "Technical details",
+    });
+    assert.match(plain, /```\nuptime\n```/);
   });
 
   it("reads a tap back to its request and decision", () => {

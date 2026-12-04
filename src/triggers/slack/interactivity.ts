@@ -98,6 +98,11 @@ export interface SlackInteractionIntakeOptions extends SlackEventIntakeOptions {
    * MCP call continue. The click never becomes a trigger run.
    */
   settleElicitation?: (this: void, input: SlackElicitationClickInput) => Promise<void>;
+  /** Opens or closes the technical block. It does not answer the confirmation. */
+  revealElicitation?: (
+    this: void,
+    input: { teamId: string; channelId: string; messageTs: string; requestId: string },
+  ) => Promise<void>;
 }
 
 export interface SlackElicitationClickInput {
@@ -204,9 +209,23 @@ export async function intakeSlackInteraction(
   const elicitation = parsed.data.actions
     .map((candidate) => ({ candidate, action: slackElicitationAction(candidate) }))
     .find((item) => item.action !== undefined);
-  if (elicitation?.action !== undefined && options.settleElicitation !== undefined) {
+  if (elicitation?.action !== undefined) {
     // A confirmation card answers an MCP call; it is not a run of its own.
     const action = elicitation.action;
+    const decision = action.decision;
+    if (decision === "details") {
+      return {
+        settlement: async () => {
+          await options.revealElicitation?.({
+            teamId: parsed.data.team.id,
+            channelId: parsed.data.channel.id,
+            messageTs: parsed.data.message.ts,
+            requestId: action.requestId,
+          });
+        },
+      };
+    }
+    if (options.settleElicitation === undefined) return {};
     return {
       settlement: async () => {
         await options.settleElicitation?.({
@@ -214,7 +233,7 @@ export async function intakeSlackInteraction(
           channelId: parsed.data.channel.id,
           messageTs: parsed.data.message.ts,
           requestId: action.requestId,
-          decision: action.decision,
+          decision,
           actor:
             parsed.data.user.username === undefined
               ? { id: parsed.data.user.id }

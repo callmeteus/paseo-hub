@@ -130,10 +130,14 @@ export function createTelegramRegistration(
       if (settled === undefined) return;
       // A click the policy refused leaves the card alone: no line, just the notice.
       if (settled.line.length > 0) {
+        const lead =
+          settled.body.length > 0
+            ? `**${settled.title}**\n${settled.body}`
+            : `**${settled.title}**`;
         await editTelegramText(api, {
           chatId: input.chatId,
           messageId: input.messageId,
-          text: `${settled.text}\n\n${settled.line}`,
+          text: `${lead}\n\n${settled.line}`,
           replyMarkup: { inline_keyboard: [] },
         }).catch((error: unknown) => {
           reportFailure(

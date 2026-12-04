@@ -75,6 +75,28 @@ export type CompiledMcpServer = CompiledHttpMcpServer | CompiledStdioMcpServer;
 
 export type CompiledMcpServers = Readonly<Record<string, CompiledMcpServer>>;
 
+/**
+ * Servers as a continuation fingerprint sees them.
+ *
+ * Who may click a confirmation is not part of the agent. Leaving it in the
+ * fingerprint would drop the thread whenever that list changes.
+ *
+ * @param servers - Servers compiled onto the step
+ * @returns The same servers without the confirmation policy
+ */
+export function mcpServersForContinuation(servers: CompiledMcpServers): CompiledMcpServers {
+  const next: Record<string, CompiledMcpServer> = {};
+  for (const [name, server] of Object.entries(servers)) {
+    if (server.elicitation === undefined) {
+      next[name] = server;
+      continue;
+    }
+    const { elicitation: _elicitation, ...rest } = server;
+    next[name] = rest;
+  }
+  return next;
+}
+
 const CompiledElicitationPolicySchema = z
   .object({
     approvers: z.array(z.string().min(1)).optional(),

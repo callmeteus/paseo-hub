@@ -1,5 +1,6 @@
 import type { TelegramBotApi } from "../../providers/telegram/client.js";
-import { editTelegramText } from "./markdown.js";
+import { reportFailure } from "../../failures/index.js";
+import { editTelegramText, isParseFailure } from "./markdown.js";
 import type {
   ElicitationCardInput,
   ElicitationCardPoster,
@@ -30,6 +31,46 @@ export function telegramElicitationAction(data: string): TelegramElicitationActi
   return undefined;
 }
 
+const TELEGRAM_LIMIT = 4_000;
+
+/**
+ * The card as Telegram HTML.
+ *
+ * The title is bold. The command sits in an expandable quote under the
+ * technical-details label, so it stays folded until the person opens it.
+ */
+export function telegramElicitationHtml(
+  input: Pick<ElicitationCardInput, "title" | "body" | "details" | "detailsLabel">,
+): string {
+  const lines = [`<b>${escapeHtml(input.title)}</b>`];
+  if (input.body.length > 0) lines.push(escapeHtml(input.body));
+  if (input.details.length > 0) {
+    lines.push(escapeHtml(input.detailsLabel));
+    lines.push(`<blockquote expandable>${escapeHtml(fit(input.details))}</blockquote>`);
+  }
+  return lines.join("\n");
+}
+
+/** Plain fallback when Telegram refuses the HTML. The command is in a short code block. */
+export function telegramElicitationPlain(
+  input: Pick<ElicitationCardInput, "title" | "body" | "details" | "detailsLabel">,
+): string {
+  const lines = [input.title];
+  if (input.body.length > 0) lines.push(input.body);
+  if (input.details.length > 0) {
+    lines.push("", input.detailsLabel, "```", fit(input.details), "```");
+  }
+  return lines.join("\n");
+}
+
+function fit(value: string): string {
+  return value.length <= TELEGRAM_LIMIT ? value : `${value.slice(0, TELEGRAM_LIMIT - 1)}…`;
+}
+
+function escapeHtml(value: string): string {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
 /** Inline keyboard with the two buttons. */
 export function telegramElicitationKeyboard(
   input: Pick<ElicitationCardInput, "allowLabel" | "declineLabel" | "requestId">,
@@ -55,19 +96,38 @@ export function telegramElicitationPoster(api: TelegramBotApi): ElicitationCardP
   return {
     async post(input) {
       if (!telegramTarget(input.target)) return undefined;
-      const sent = await api.sendMessage({
-        chatId: input.target.chatId,
-        text: input.text,
-        replyMarkup: telegramElicitationKeyboard(input),
-      });
-      return { messageTs: String(sent.messageId) };
+      const replyMarkup = telegramElicitationKeyboard(input);
+      try {
+        const sent = await api.sendMessage({
+          chatId: input.target.chatId,
+          text: telegramElicitationHtml(input),
+          parseMode: "HTML",
+          replyMarkup,
+        });
+        return { messageTs: String(sent.messageId) };
+      } catch (error) {
+        if (!isParseFailure(error)) throw error;
+        reportFailure(error, {
+          operation: "telegram.elicitation.parse",
+          component: "triggers",
+          provider: "telegram",
+        });
+        const sent = await api.sendMessage({
+          chatId: input.target.chatId,
+          text: telegramElicitationPlain(input),
+          replyMarkup,
+        });
+        return { messageTs: String(sent.messageId) };
+      }
     },
     async update(input) {
       if (!telegramTarget(input.target)) return;
+      const lead =
+        input.body.length > 0 ? `**${input.title}**\n${input.body}` : `**${input.title}**`;
       await editTelegramText(api, {
         chatId: input.target.chatId,
         messageId: Number(input.messageTs),
-        text: input.line.length > 0 ? `${input.text}\n\n${input.line}` : input.text,
+        text: input.line.length > 0 ? `${lead}\n\n${input.line}` : lead,
         replyMarkup: { inline_keyboard: [] },
       });
     },
