@@ -1118,12 +1118,15 @@ describe("durable multi-step workflow engine", () => {
     assert.deepEqual(intent.deniedTools, ["gamma", "beta"]);
     const compatibility = intent.continuation?.compatibility;
     assert.ok(compatibility !== null && typeof compatibility === "object");
-    const fingerprinted = Reflect.get(compatibility, "mcpServers");
-    assert.ok(fingerprinted !== null && typeof fingerprinted === "object");
-    const local = Reflect.get(fingerprinted, "local");
-    assert.ok(local !== null && typeof local === "object");
-    assert.equal("elicitation" in local, false);
-    assert.deepEqual(Reflect.get(fingerprinted, "tools"), intent.mcpServers?.["tools"]);
+    const launched = intent.mcpServers;
+    assert.ok(launched);
+    const declaredLocal = launched["local"];
+    assert.ok(declaredLocal && "elicitation" in declaredLocal);
+    const { elicitation: _confirmation, ...localWithoutConfirmation } = declaredLocal;
+    assert.deepEqual(Reflect.get(compatibility, "mcpServers"), {
+      ...launched,
+      local: localWithoutConfirmation,
+    });
     assert.equal(JSON.stringify(intent).includes("resolved-secret"), false);
   });
 
