@@ -94,7 +94,7 @@ export async function editTelegramText(
   }
 }
 
-function isParseFailure(error: unknown): boolean {
+export function isParseFailure(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   return /can't parse entities|parse entities|entity/u.test(error.message);
 }

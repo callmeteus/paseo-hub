@@ -37,18 +37,38 @@ export interface ElicitationApprovers {
   readonly entries: readonly string[];
 }
 
-export interface ElicitationCardInput {
-  target: ElicitationTarget;
+/**
+ * The confirmation a person sees.
+ *
+ * `title` is the first line of the MCP message. Further lines of that opening
+ * paragraph stay visible in `body`. Everything after the first blank line, plus
+ * the server and the tool, is `details` and stays collapsed until asked for.
+ */
+export interface ElicitationCardView {
+  title: string;
+  body: string;
+  details: string;
+  /** The visible lead, without the command. Notifications and the settled card use this. */
   text: string;
+  detailsLabel: string;
+  showDetailsLabel: string;
+  hideDetailsLabel: string;
+}
+
+export interface ElicitationCardInput extends ElicitationCardView {
+  target: ElicitationTarget;
   allowLabel: string;
   declineLabel: string;
   requestId: string;
+  expanded?: boolean;
 }
 
 export interface ElicitationCardSettled {
   target: ElicitationTarget;
   messageTs: string;
   text: string;
+  title: string;
+  body: string;
   /** Line that replaces the buttons. */
   line: string;
 }
@@ -76,20 +96,24 @@ export interface ElicitationClickInput {
 export interface ElicitationClickOutcome {
   target: ElicitationTarget;
   messageTs: string;
-  /** The card text, unchanged, so the provider can keep it above the line. */
+  /** The visible lead, so the settled card does not put the command back. */
   text: string;
+  title: string;
+  body: string;
   line: string;
   /** Notice for a click the policy refused. */
   notice?: string | undefined;
 }
 
-interface PendingElicitation {
+interface PendingElicitation extends ElicitationCardView {
   requestId: string;
   executionId: string;
   daemonId: string;
   server: string;
   tool: string | null;
-  text: string;
+  allowLabel: string;
+  declineLabel: string;
+  expanded: boolean;
   target: ElicitationTarget;
   messageTs: string;
   approvers: ElicitationApprovers;
@@ -305,16 +329,23 @@ export async function handleElicitationRequest(
   if (poster === undefined) return { action: "decline" };
   const locale = localeOf(target);
 
-  const text = elicitationCardText(input, locale);
+  const view = elicitationCardView(input, locale);
   const messageId = input.requestId.length > 0 ? input.requestId : `elicit-${randomUUID()}`;
 
   const fields = requiredElicitationFields(input.requestedSchema);
   if (fields.length > 0) {
     // A button cannot fill a field, and inventing one would be a lie.
+    const refusal = message(locale, "elicitation.requiredFields", { fields: fields.join(", ") });
     await poster
       .post({
         target,
-        text: message(locale, "elicitation.requiredFields", { fields: fields.join(", ") }),
+        title: refusal,
+        body: "",
+        details: "",
+        text: refusal,
+        detailsLabel: message(locale, "elicitation.details"),
+        showDetailsLabel: message(locale, "elicitation.showDetails"),
+        hideDetailsLabel: message(locale, "elicitation.hideDetails"),
         allowLabel: message(locale, "elicitation.allow"),
         declineLabel: message(locale, "elicitation.decline"),
         requestId: messageId,
@@ -327,7 +358,7 @@ export async function handleElicitationRequest(
   const posted = await poster
     .post({
       target,
-      text,
+      ...view,
       allowLabel: message(locale, "elicitation.allow"),
       declineLabel: message(locale, "elicitation.decline"),
       requestId: messageId,
@@ -372,6 +403,8 @@ export async function handleElicitationRequest(
           target,
           messageTs: entry.messageTs,
           text: entry.text,
+          title: entry.title,
+          body: entry.body,
           line: message(locale, "elicitation.expired"),
         })
         .catch(() => undefined);
@@ -385,7 +418,10 @@ export async function handleElicitationRequest(
       daemonId: input.daemonId,
       server: input.server,
       tool: input.tool,
-      text,
+      ...view,
+      allowLabel: message(locale, "elicitation.allow"),
+      declineLabel: message(locale, "elicitation.decline"),
+      expanded: false,
       target,
       messageTs: posted.messageTs,
       approvers,
@@ -426,6 +462,8 @@ export function settleElicitationClick(
       target: entry.target,
       messageTs: entry.messageTs,
       text: entry.text,
+      title: entry.title,
+      body: entry.body,
       line: "",
       notice: message(locale, "elicitation.notApprover", {
         approvers: entry.approvers.entries.join(", "),
@@ -453,9 +491,40 @@ export function settleElicitationClick(
     target: entry.target,
     messageTs: entry.messageTs,
     text: entry.text,
+    title: entry.title,
+    body: entry.body,
     line: message(locale, allow ? "elicitation.allowed" : "elicitation.refused", {
       user: actorLabel(input.actor, entry.target),
     }),
+  };
+}
+
+/**
+ * Opens or closes the technical block without answering the confirmation.
+ *
+ * @param requestId - The card the person asked to expand
+ * @returns The card to redraw, or undefined when it is no longer waiting
+ */
+export function revealElicitationDetails(
+  requestId: string,
+): (ElicitationCardInput & { messageTs: string }) | undefined {
+  const entry = pending.get(requestId);
+  if (entry === undefined || entry.settled) return undefined;
+  entry.expanded = !entry.expanded;
+  return {
+    target: entry.target,
+    title: entry.title,
+    body: entry.body,
+    details: entry.details,
+    text: entry.text,
+    detailsLabel: entry.detailsLabel,
+    showDetailsLabel: entry.showDetailsLabel,
+    hideDetailsLabel: entry.hideDetailsLabel,
+    allowLabel: entry.allowLabel,
+    declineLabel: entry.declineLabel,
+    requestId: entry.requestId,
+    expanded: entry.expanded,
+    messageTs: entry.messageTs,
   };
 }
 
@@ -463,17 +532,62 @@ function triggerNameOf(execution: AgentExecutionRecord): string | undefined {
   return execution.launchIntent?.triggerName;
 }
 
-function elicitationCardText(input: ElicitationHandleInput, locale: Locale | undefined): string {
-  return input.tool === null || input.tool.length === 0
-    ? message(locale, "elicitation.cardWithoutTool", {
-        message: input.message,
-        server: input.server,
-      })
-    : message(locale, "elicitation.card", {
-        message: input.message,
-        server: input.server,
-        tool: input.tool,
-      });
+/**
+ * Splits an elicitation message into the sentence a person reads and the rest.
+ *
+ * A blank line keeps the whole opening paragraph visible, so a summary can be
+ * two lines. Without one, only the first line stays visible.
+ *
+ * @param raw - Message the MCP server sent
+ */
+export function splitElicitationMessage(raw: string): {
+  title: string;
+  body: string;
+  technical: string;
+} {
+  const normalized = raw.replaceAll("\r\n", "\n").trim();
+  const blank = normalized.search(/\n[ \t]*\n/u);
+  const lead = blank === -1 ? firstLine(normalized) : normalized.slice(0, blank).trim();
+  const technical = blank === -1 ? afterFirstLine(normalized) : normalized.slice(blank).trim();
+  const newline = lead.indexOf("\n");
+  if (newline === -1) return { title: lead, body: "", technical };
+  return {
+    title: lead.slice(0, newline).trim(),
+    body: lead.slice(newline + 1).trim(),
+    technical,
+  };
+}
+
+function firstLine(value: string): string {
+  const newline = value.indexOf("\n");
+  return newline === -1 ? value : value.slice(0, newline).trim();
+}
+
+function afterFirstLine(value: string): string {
+  const newline = value.indexOf("\n");
+  return newline === -1 ? "" : value.slice(newline + 1).trim();
+}
+
+function elicitationCardView(
+  input: ElicitationHandleInput,
+  locale: Locale | undefined,
+): ElicitationCardView {
+  const split = splitElicitationMessage(input.message);
+  const meta = [message(locale, "elicitation.server", { server: input.server })];
+  if (input.tool !== null && input.tool.length > 0) {
+    meta.push(message(locale, "elicitation.tool", { tool: input.tool }));
+  }
+  const details = [split.technical, meta.join("\n")].filter((part) => part.length > 0).join("\n\n");
+  const text = [split.title, split.body].filter((part) => part.length > 0).join("\n");
+  return {
+    title: split.title,
+    body: split.body,
+    details,
+    text,
+    detailsLabel: message(locale, "elicitation.details"),
+    showDetailsLabel: message(locale, "elicitation.showDetails"),
+    hideDetailsLabel: message(locale, "elicitation.hideDetails"),
+  };
 }
 
 /** Slack mentions the id; Telegram has no mention syntax in the bot text. */

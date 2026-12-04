@@ -33,6 +33,7 @@ import type { RuntimeWarning } from "../config/runtime-warning.js";
 import { triggerDocumentName, type CompiledProjectConfiguration } from "../configuration/store.js";
 import { logger as defaultLogger } from "../logger.js";
 import { reportFailure } from "../failures/index.js";
+import { mcpServersForContinuation } from "../mcp/schema.js";
 import { durableExecutionId } from "../daemons/lifecycle.js";
 import { EntitlementDenied } from "../entitlements/catalog.js";
 import { encodeEntitlementDenialFailureReason } from "../entitlements/denial.js";
@@ -1390,7 +1391,9 @@ function continuationLaunch(
         env: step.env ?? {},
         github: step.github ?? null,
         interactiveQuestions: interactiveQuestionPolicy(step),
-        ...(step.mcpServers === undefined ? {} : { mcpServers: step.mcpServers }),
+        ...(step.mcpServers === undefined
+          ? {}
+          : { mcpServers: mcpServersForContinuation(step.mcpServers) }),
       },
     },
   };

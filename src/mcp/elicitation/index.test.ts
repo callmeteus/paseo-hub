@@ -12,7 +12,9 @@ import {
   readRequester,
   requiredElicitationFields,
   resetElicitationCardsForTests,
+  revealElicitationDetails,
   settleElicitationClick,
+  splitElicitationMessage,
   type ElicitationCardInput,
 } from "./index.js";
 
@@ -143,6 +145,22 @@ describe("elicitation policy", () => {
   });
 });
 
+describe("elicitation message split", () => {
+  it("keeps the opening paragraph visible and folds the command", () => {
+    const split = splitElicitationMessage(
+      "Release the credit on account 42?\nThe withdrawable balance goes from 10 to 20.\n\nuptime\nHost: app-1",
+    );
+    expect(split.title).toBe("Release the credit on account 42?");
+    expect(split.body).toBe("The withdrawable balance goes from 10 to 20.");
+    expect(split.technical).toBe("uptime\nHost: app-1");
+  });
+
+  it("folds every line after the first when the message has no blank line", () => {
+    const split = splitElicitationMessage("Run it?\nuptime\nHost: app-1");
+    expect(split).toEqual({ title: "Run it?", body: "", technical: "uptime\nHost: app-1" });
+  });
+});
+
 describe("elicitation cards", () => {
   afterEach(() => resetElicitationCardsForTests());
 
@@ -167,8 +185,11 @@ describe("elicitation cards", () => {
     await vi.waitFor(() => expect(poster.post).toHaveBeenCalled());
     const posted = poster.post.mock.calls[0]![0];
     expect(posted.text).toContain("Run `hostname` on prod-1?");
-    expect(posted.text).toContain("luckymaker-prod");
-    expect(posted.text).toContain("lm_prod_ssh_exec");
+    expect(posted.text).not.toContain("luckymaker-prod");
+    expect(posted.text).not.toContain("lm_prod_ssh_exec");
+    expect(posted.title).toBe("Run `hostname` on prod-1?");
+    expect(posted.details).toContain("luckymaker-prod");
+    expect(posted.details).toContain("lm_prod_ssh_exec");
     expect(posted.allowLabel).toBe("Liberar");
     expect(posted.declineLabel).toBe("Recusar");
 
@@ -178,6 +199,39 @@ describe("elicitation cards", () => {
       actor: { id: "U1" },
     });
     expect(settled?.line).toBe("<@U1> liberou");
+    expect(settled?.title).toBe("Run `hostname` on prod-1?");
+    await expect(answer).resolves.toEqual({ action: "accept", content: {} });
+  });
+
+  it("opens the technical block without answering the confirmation", async () => {
+    const poster = posterStub();
+    bindElicitationCards("slack", poster);
+    connectElicitationCards({
+      findAgentExecutionByDaemonAgent: async () => execution(),
+    });
+    const answer = handleElicitationRequest({
+      daemonId: "daemon-1",
+      requestId: "req-expand",
+      agentId: "agent-1",
+      server: "luckymaker-prod",
+      tool: "remote_exec",
+      message: "Restart the app?\n\nuptime",
+      requestedSchema: {},
+      timeoutMs: 1_200_000,
+    });
+    await vi.waitFor(() => expect(poster.post).toHaveBeenCalled());
+
+    const opened = revealElicitationDetails("req-expand");
+    expect(opened?.expanded).toBe(true);
+    expect(opened?.details).toContain("uptime");
+    expect(opened?.title).toBe("Restart the app?");
+    expect(revealElicitationDetails("req-expand")?.expanded).toBe(false);
+
+    settleElicitationClick({
+      requestId: "req-expand",
+      decision: "allow",
+      actor: { id: "U1" },
+    });
     await expect(answer).resolves.toEqual({ action: "accept", content: {} });
   });
 
@@ -197,8 +251,10 @@ describe("elicitation cards", () => {
       timeoutMs: 1_200_000,
     });
     await vi.waitFor(() => expect(poster.post).toHaveBeenCalled());
-    // Without a tool the card still names the server.
+    // Without a tool the card still names the server, inside the technical block.
     expect(poster.post.mock.calls[0]![0].text).not.toContain("Ferramenta");
+    expect(poster.post.mock.calls[0]![0].details).toContain("luckymaker-prod");
+    expect(poster.post.mock.calls[0]![0].details).not.toContain("Ferramenta");
 
     settleElicitationClick({ requestId: "req-2", decision: "decline", actor: { id: "U1" } });
     await expect(answer).resolves.toEqual({ action: "decline" });

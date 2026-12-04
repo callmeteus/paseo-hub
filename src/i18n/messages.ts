@@ -45,10 +45,16 @@ export interface MessageCatalog {
   "outbound.rawUserId": (params: MessageParams) => string;
   /** Line replacing a button card after someone clicks one of its buttons. */
   "choice.chosen": (params: MessageParams) => string;
-  /** Card asking a person to release one MCP confirmation. */
-  "elicitation.card": (params: MessageParams) => string;
-  /** Same card when the daemon did not report which tool is calling. */
-  "elicitation.cardWithoutTool": (params: MessageParams) => string;
+  /** Heading of the collapsed technical block on a confirmation card. */
+  "elicitation.details": (params: MessageParams) => string;
+  /** Button that opens that block. */
+  "elicitation.showDetails": (params: MessageParams) => string;
+  /** Button that closes it again. */
+  "elicitation.hideDetails": (params: MessageParams) => string;
+  /** Tool server line inside the technical block. */
+  "elicitation.server": (params: MessageParams) => string;
+  /** Tool line inside the technical block. */
+  "elicitation.tool": (params: MessageParams) => string;
   /** Button that lets the MCP call continue. */
   "elicitation.allow": (params: MessageParams) => string;
   /** Button that ends the MCP call. */
@@ -159,10 +165,11 @@ export const en: MessageCatalog = {
   "outbound.rawUserId": (params) =>
     `The id ${text(params, "id")} is loose in the text. Use the person's name or the mention <@${text(params, "id")}>.`,
   "choice.chosen": (params) => `${text(params, "user")} chose "${text(params, "choice")}"`,
-  "elicitation.card": (params) =>
-    `${text(params, "message")}\n\nTool server: ${text(params, "server")}\nTool: ${text(params, "tool")}`,
-  "elicitation.cardWithoutTool": (params) =>
-    `${text(params, "message")}\n\nTool server: ${text(params, "server")}`,
+  "elicitation.details": () => "Technical details",
+  "elicitation.showDetails": () => "Technical details",
+  "elicitation.hideDetails": () => "Hide details",
+  "elicitation.server": (params) => `Tool server: ${text(params, "server")}`,
+  "elicitation.tool": (params) => `Tool: ${text(params, "tool")}`,
   "elicitation.allow": () => "Release",
   "elicitation.decline": () => "Refuse",
   "elicitation.allowed": (params) => `${text(params, "user")} released it`,
@@ -264,10 +271,11 @@ export const ptBR: MessageCatalog = {
   "outbound.rawUserId": (params) =>
     `O id ${text(params, "id")} está solto no texto. Use o nome da pessoa ou a menção <@${text(params, "id")}>.`,
   "choice.chosen": (params) => `${text(params, "user")} escolheu "${text(params, "choice")}"`,
-  "elicitation.card": (params) =>
-    `${text(params, "message")}\n\nServidor de ferramentas: ${text(params, "server")}\nFerramenta: ${text(params, "tool")}`,
-  "elicitation.cardWithoutTool": (params) =>
-    `${text(params, "message")}\n\nServidor de ferramentas: ${text(params, "server")}`,
+  "elicitation.details": () => "Detalhes técnicos",
+  "elicitation.showDetails": () => "Detalhes técnicos",
+  "elicitation.hideDetails": () => "Ocultar detalhes",
+  "elicitation.server": (params) => `Servidor de ferramentas: ${text(params, "server")}`,
+  "elicitation.tool": (params) => `Ferramenta: ${text(params, "tool")}`,
   "elicitation.allow": () => "Liberar",
   "elicitation.decline": () => "Recusar",
   "elicitation.allowed": (params) => `${text(params, "user")} liberou`,
@@ -359,8 +367,11 @@ export const MESSAGE_KEYS: readonly MessageKey[] = [
   "outbound.invalidMention",
   "outbound.rawUserId",
   "choice.chosen",
-  "elicitation.card",
-  "elicitation.cardWithoutTool",
+  "elicitation.details",
+  "elicitation.showDetails",
+  "elicitation.hideDetails",
+  "elicitation.server",
+  "elicitation.tool",
   "elicitation.allow",
   "elicitation.decline",
   "elicitation.allowed",

@@ -63,6 +63,38 @@ describe("Slack interactivity", () => {
     ]);
   });
 
+  it("opens technical details without accepting a run or answering the card", async () => {
+    const clicks: unknown[] = [];
+    const revealed: unknown[] = [];
+    let accepted = 0;
+    const endpoint = createSlackInteractivitySource({
+      appId: APP_ID,
+      signingSecret: SECRET,
+      now: () => NOW,
+      accept: () => {
+        accepted += 1;
+        return Promise.reject(new Error("an elicitation click is not a run"));
+      },
+      settleElicitation: async (input) => {
+        clicks.push(input);
+      },
+      revealElicitation: async (input) => {
+        revealed.push(input);
+      },
+    });
+
+    const response = await endpoint.handle(
+      formRequest(blockActions("paseo_elicit_details", "req-1", "Technical details")),
+    );
+
+    assert.equal(response.status, 200);
+    assert.equal(accepted, 0);
+    assert.deepEqual(clicks, []);
+    assert.deepEqual(revealed, [
+      { teamId: "T123", channelId: "C123", messageTs: CARD_TS, requestId: "req-1" },
+    ]);
+  });
+
   it("accepts one Continue click from the form body", async () => {
     const accepted: Array<{ deliveryId: string; source: string; payload: unknown }> = [];
     const endpoint = source((input) => {

@@ -1111,13 +1111,22 @@ describe("durable multi-step workflow engine", () => {
         env: { TOOL_TOKEN: "${{ env.TOOL_TOKEN }}" },
         cwd: "/opt/tools",
         requiredTools: ["alpha"],
+        elicitation: { approvers: ["U1"] },
       },
     });
     assert.deepEqual(intent.mcpEnvFiles, ["~/.tools.env"]);
     assert.deepEqual(intent.deniedTools, ["gamma", "beta"]);
     const compatibility = intent.continuation?.compatibility;
     assert.ok(compatibility !== null && typeof compatibility === "object");
-    assert.deepEqual(Reflect.get(compatibility, "mcpServers"), intent.mcpServers);
+    const launched = intent.mcpServers;
+    assert.ok(launched);
+    const declaredLocal = launched["local"];
+    assert.ok(declaredLocal && "elicitation" in declaredLocal);
+    const { elicitation: _confirmation, ...localWithoutConfirmation } = declaredLocal;
+    assert.deepEqual(Reflect.get(compatibility, "mcpServers"), {
+      ...launched,
+      local: localWithoutConfirmation,
+    });
     assert.equal(JSON.stringify(intent).includes("resolved-secret"), false);
   });
 
@@ -2678,6 +2687,7 @@ function mcpServerConfiguration(): Record<string, unknown> {
                 env: { TOOL_TOKEN: "${{ env.TOOL_TOKEN }}" },
                 cwd: "/opt/tools",
                 required_tools: ["alpha"],
+                elicitation: { approvers: ["U1"] },
               },
             },
           },

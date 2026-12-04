@@ -250,6 +250,8 @@ async function main(): Promise<void> {
           target: settled.target,
           messageTs: settled.messageTs,
           text: settled.text,
+          title: settled.title,
+          body: settled.body,
           line: settled.line,
         });
       }

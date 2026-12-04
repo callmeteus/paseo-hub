@@ -32,9 +32,14 @@ import { createSlackReactExecutor, reactOutputTool } from "../../triggers/slack/
 import {
   noticeSlackElicitation,
   settleSlackElicitationCard,
+  slackElicitationBlocks,
   slackElicitationPoster,
 } from "../../triggers/slack/elicitation.js";
-import { bindElicitationCards, settleElicitationClick } from "../../mcp/elicitation/index.js";
+import {
+  bindElicitationCards,
+  revealElicitationDetails,
+  settleElicitationClick,
+} from "../../mcp/elicitation/index.js";
 import {
   createSlackReadMessagesExecutor,
   readSlackMessagesTool,
@@ -180,6 +185,25 @@ export function createSlackRegistration(
       const locale: unknown = context.locale;
       return typeof locale === "string" ? locale : undefined;
     },
+    revealElicitation: async (input) => {
+      const revealed = revealElicitationDetails(input.requestId);
+      if (
+        revealed === undefined ||
+        revealed.target.provider !== "slack" ||
+        botHolder.current?.updateMessage === undefined
+      )
+        return;
+      await botHolder.current
+        .updateMessage({
+          organizationId: revealed.target.organizationId,
+          teamId: input.teamId,
+          channelId: input.channelId,
+          messageTs: input.messageTs,
+          text: revealed.text,
+          blocks: slackElicitationBlocks(revealed),
+        })
+        .catch(() => undefined);
+    },
     settleElicitation: async (input) => {
       const settled = settleElicitationClick({
         requestId: input.requestId,
@@ -193,6 +217,8 @@ export function createSlackRegistration(
           target: settled.target,
           messageTs: settled.messageTs,
           text: settled.text,
+          title: settled.title,
+          body: settled.body,
           line: settled.line,
         }).catch((error: unknown) => {
           reportFailure(
