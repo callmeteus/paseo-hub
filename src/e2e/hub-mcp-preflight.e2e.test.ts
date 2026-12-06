@@ -61,6 +61,18 @@ describeHubE2E("declared MCP servers against a source-built daemon", () => {
     assert.match(result.notice ?? "", /tool server `local` is missing the tools `beta`/u);
   }, 120_000);
 
+  it("creates an OpenCode agent and withholds the denied tool", async () => {
+    await hub.installDeniedToolsConfiguration();
+    await hub.dispatchTestTrigger("denied-tools");
+    const result = await hub.deniedToolsSession("denied-tools");
+
+    assert.equal(result.providerOptions?.["disallowedTools"], undefined);
+    assert.deepEqual(result.deniedTools, ["local_beta"]);
+    assert.ok(result.sessionId.length > 0);
+    assert.match(result.log, /OpenCode session denied tools/u);
+    assert.match(result.log, /local_beta/u);
+  }, 180_000);
+
   it("refuses to start and tells the thread when the server does not start", async () => {
     const result = await failure("unreachable", "mcp-unreachable");
 

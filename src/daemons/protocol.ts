@@ -20,6 +20,11 @@ export interface DaemonCreateAgentOptions {
   thinkingOptionId?: string;
   providerOptions?: Readonly<Record<string, JsonValue>>;
   toolPolicy: ToolPolicy;
+  /**
+   * Tool names the provider session must not offer.
+   * Sent only when the daemon advertises `hubDeniedTools`.
+   */
+  deniedTools?: readonly string[];
   /** Provider feature values, such as ACP auto-accept for an unattended run. */
   featureValues?: Readonly<Record<string, JsonValue>>;
   cwd: string;
@@ -119,6 +124,8 @@ export interface DaemonConnection {
   automationFilesSupported?: boolean;
   /** True when this daemon can list declared MCP tools before the agent starts. */
   mcpPreflightSupported?: boolean;
+  /** True when this daemon applies `deniedTools` for the providers that can withhold tools. */
+  deniedToolsSupported?: boolean;
   /**
    * Starts each server on the daemon machine and returns its tool names.
    * Throws {@link McpDaemonListError} when one server does not list.

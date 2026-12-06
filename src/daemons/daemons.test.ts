@@ -2281,6 +2281,44 @@ describe("daemon enrollment and execution", () => {
     assert.equal(hub.createdAgentCount(), 0);
   });
 
+  it("sends denied tools on the agent config", async () => {
+    await hub.connectDaemon();
+    await hub.dispatch({
+      agent: { provider: "opencode", options: { permission: { edit: "deny" } } },
+      deniedTools: ["local_beta"],
+    });
+    const launch = hub.createdAgentLaunch();
+    assert.deepEqual(launch.deniedTools, ["local_beta"]);
+    assert.deepEqual(launch.providerOptions, { permission: { edit: "deny", question: "deny" } });
+  });
+
+  it("keeps Claude's question denial out of the trigger deny list", async () => {
+    await hub.connectDaemon();
+    await hub.dispatch({ agent: { provider: "claude" }, deniedTools: ["Bash"] });
+    const launch = hub.createdAgentLaunch();
+    assert.deepEqual(launch.deniedTools, ["Bash"]);
+    assert.deepEqual(launch.providerOptions, { disallowedTools: ["AskUserQuestion"] });
+  });
+
+  it("refuses to start when the daemon cannot withhold tools", async () => {
+    hub.withoutDeniedToolsSupport();
+    await hub.connectDaemon();
+    await assert.rejects(
+      hub.dispatch({ deniedTools: ["local_beta"] }),
+      (error: unknown) =>
+        error instanceof DaemonDispatchFailure && error.reason === "denied_tools_unsupported",
+    );
+    assert.equal(hub.createdAgentCount(), 0);
+  });
+
+  it("still starts a trigger that does not deny tools on an older daemon", async () => {
+    hub.withoutDeniedToolsSupport();
+    await hub.connectDaemon();
+    await hub.dispatch();
+    assert.equal(hub.createdAgentCount(), 1);
+    assert.equal(hub.createdAgentLaunch().deniedTools, undefined);
+  });
+
   it("does not expose the interactive question tool", async () => {
     await hub.connectDaemon();
     await hub.dispatch();

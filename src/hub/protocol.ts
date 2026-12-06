@@ -112,6 +112,8 @@ export const HubDaemonServerInfoEnvelopeSchema = z.object({
             hubMcpPreflight: z.boolean().optional(),
             // COMPAT(hubMcpElicitation): added in v0.18.0, remove gate after 2027-12-20.
             hubMcpElicitation: z.boolean().optional(),
+            // COMPAT(hubDeniedTools): added in v0.18.0, remove gate after 2027-12-05.
+            hubDeniedTools: z.boolean().optional(),
           })
           .optional(),
       })

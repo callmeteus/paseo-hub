@@ -46,6 +46,34 @@ describe("daemon server info compatibility", () => {
     });
     assert.equal(advertised.message.payload.features?.hubMcpPreflight, true);
   });
+
+  it("keeps denied tools optional for a daemon that does not advertise them", () => {
+    const omitted = HubDaemonServerInfoEnvelopeSchema.parse({
+      type: "session",
+      message: {
+        type: "status",
+        payload: {
+          status: "server_info",
+          permissions: ["hub.execute"],
+          features: { hubAutomationFiles: true },
+        },
+      },
+    });
+    assert.equal(omitted.message.payload.features?.hubDeniedTools, undefined);
+
+    const advertised = HubDaemonServerInfoEnvelopeSchema.parse({
+      type: "session",
+      message: {
+        type: "status",
+        payload: {
+          status: "server_info",
+          permissions: ["hub.execute"],
+          features: { hubDeniedTools: true },
+        },
+      },
+    });
+    assert.equal(advertised.message.payload.features?.hubDeniedTools, true);
+  });
 });
 
 describe("daemon socket protocol negotiation", () => {

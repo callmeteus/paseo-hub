@@ -45,9 +45,8 @@ describe("unattended executions", () => {
       executionProviderOptions({
         provider: "claude",
         options: { effort: "high" },
-        deniedTools: ["Bash"],
       }),
-      { disallowedTools: ["Bash", "AskUserQuestion"], effort: "high" },
+      { disallowedTools: ["AskUserQuestion"], effort: "high" },
     );
     const codex = {
       sandbox_workspace_write: { writable_roots: ["/tmp"], network_access: false },

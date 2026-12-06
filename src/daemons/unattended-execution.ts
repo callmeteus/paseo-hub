@@ -13,12 +13,10 @@ import { message } from "../i18n/messages.js";
 export function executionProviderOptions(input: {
   provider: string;
   options?: Readonly<Record<string, JsonValue>> | undefined;
-  deniedTools?: readonly string[] | undefined;
   allowQuestions?: boolean | undefined;
 }): Record<string, JsonValue> | undefined {
   const next: Record<string, JsonValue> =
     input.options === undefined ? {} : { ...structuredClone(input.options) };
-  if (input.deniedTools !== undefined) next["disallowedTools"] = [...input.deniedTools];
   if (shouldDenyInteractiveQuestions(input)) denyInteractiveQuestion(input.provider, next);
   return Object.keys(next).length === 0 ? undefined : next;
 }

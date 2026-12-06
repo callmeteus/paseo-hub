@@ -150,6 +150,9 @@ export class DaemonAgents implements AgentConnection {
           providerOptions: options.providerOptions,
           mcpServers: options.mcpServers,
           toolPolicy: options.toolPolicy,
+          ...(options.deniedTools === undefined || options.deniedTools.length === 0
+            ? {}
+            : { deniedTools: [...options.deniedTools] }),
           ...(options.featureValues === undefined ? {} : { featureValues: options.featureValues }),
         },
         ...(options.modelRouterId === undefined ? {} : { modelRouterId: options.modelRouterId }),
