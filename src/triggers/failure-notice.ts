@@ -26,6 +26,7 @@ const TIMEOUT_NOTICE: MessageKey = "failure.timeout";
 const IDLE_NOTICE: MessageKey = "failure.idle";
 const MACHINE_NOTICE: MessageKey = "failure.machine";
 const UNKNOWN_NOTICE: MessageKey = "failure.unknown";
+const DENIED_TOOLS_PROVIDER_REASON = /^Provider '([^']+)' cannot deny tools$/u;
 
 /**
  * The key of the sentence a person reads when an agent run did not finish.
@@ -104,6 +105,15 @@ export async function agentFailureNotice(
   if (integration !== undefined) return integrationRequestNotice(integration, options.locale);
   const preflight = readMcpPreflightReason(reason);
   if (preflight !== undefined) return mcpPreflightNotice(preflight, options.locale);
+  if (reason === "denied_tools_unsupported") {
+    return message(options.locale, "failure.deniedToolsUnsupported");
+  }
+  const deniedToolsProvider = DENIED_TOOLS_PROVIDER_REASON.exec(reason)?.[1];
+  if (deniedToolsProvider !== undefined) {
+    return message(options.locale, "failure.deniedToolsProvider", {
+      provider: deniedToolsProvider,
+    });
+  }
   if (!isExecutionLimitDenial(reason))
     return message(options.locale, agentFailureMessageKey(reason));
   const denial = decodeEntitlementDenialFailureReason(reason)!;

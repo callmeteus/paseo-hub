@@ -25,14 +25,61 @@ const MCP_STDIO_FIXTURE = join(HUB_ROOT, "src/e2e/harness/mcp-stdio-server.mjs")
 let MACHINE_KEY = "";
 const PROJECT_ID = "00000000-0000-4000-8000-000000000001";
 const PROJECT_SLUG = "default";
+const LooseStoredAgentSchema = z.object({
+  id: z.string(),
+  lastStatus: z.string().optional(),
+  config: z
+    .object({
+      deniedTools: z.array(z.string()).optional(),
+      providerOptions: z.record(z.string(), z.unknown()).optional(),
+      mcpServers: z
+        .record(z.string(), z.object({ url: z.string().optional() }).passthrough())
+        .optional(),
+    })
+    .passthrough()
+    .optional(),
+  persistence: z.object({ sessionId: z.string().optional() }).passthrough().nullable().optional(),
+  runtimeInfo: z
+    .object({ sessionId: z.string().nullable().optional() })
+    .passthrough()
+    .nullable()
+    .optional(),
+});
+
+type LooseStoredAgent = z.infer<typeof LooseStoredAgentSchema>;
+
+function storedSessionId(record: LooseStoredAgent): string | undefined {
+  const fromPersistence = record.persistence?.sessionId;
+  if (fromPersistence !== undefined && fromPersistence.length > 0) return fromPersistence;
+  const fromRuntime = record.runtimeInfo?.sessionId;
+  return fromRuntime !== undefined && fromRuntime !== null && fromRuntime.length > 0
+    ? fromRuntime
+    : undefined;
+}
+
+function describeStoredAgent(record: LooseStoredAgent): string {
+  return `${record.id} status=${record.lastStatus ?? "unknown"} session=${storedSessionId(record) ?? "none"} denied=${JSON.stringify(record.config?.deniedTools)} hub=${record.config?.mcpServers?.["hub"]?.url ?? "none"}`;
+}
+
 const PersistedDaemonAgentSchema = z.object({
   id: z.string(),
   lastStatus: z.enum(["error", "initializing", "idle", "running", "closed"]),
-  config: z.object({
-    mcpServers: z
-      .record(z.string(), z.object({ url: z.string().optional() }).passthrough())
-      .optional(),
-  }),
+  config: z
+    .object({
+      mcpServers: z
+        .record(z.string(), z.object({ url: z.string().optional() }).passthrough())
+        .optional(),
+      deniedTools: z.array(z.string()).optional(),
+      providerOptions: z.record(z.string(), z.unknown()).optional(),
+    })
+    .passthrough(),
+  persistence: z
+    .object({
+      sessionId: z.string(),
+    })
+    .passthrough()
+    .nullable()
+    .optional(),
 });
 const CanonicalToolCallSchema = z
   .object({
@@ -519,6 +566,64 @@ export class HubE2E {
   }
 
   /**
+   * Installs an OpenCode trigger that denies one tool from a declared server.
+   *
+   * The denied name is the one the OpenCode session uses: the server name, an
+   * underscore, then the tool name.
+   */
+  async installDeniedToolsConfiguration(): Promise<void> {
+    const daemon = await this.requirePool().query<{ slug: string }>(
+      "select slug from daemons where presence = 'connected' order by connected_at desc limit 1",
+    );
+    const slug = daemon.rows[0]?.slug;
+    if (!slug) throw new Error("Connected daemon has no daemon slug");
+    const yaml = [
+      "environments:",
+      "  - name: denied-tools",
+      "    kind: daemon",
+      `    daemon: ${slug}`,
+      `    cwd: ${JSON.stringify(this.workspace)}`,
+      "triggers:",
+      "  - name: e2e-discord",
+      "    on: e2e.discord",
+      "    max_runtime: 2h",
+      "    filters:",
+      "      from_users: [phase-five-operator]",
+      "    steps:",
+      "      - id: denied-step",
+      "        environment: denied-tools",
+      "        max_runtime: 1h",
+      "        idle_timeout: 5m",
+      "        auto_archive: true",
+      "        denied_tools: [local_beta]",
+      "        agent:",
+      "          provider: opencode",
+      "        mcp_servers:",
+      "          local:",
+      `            command: ${JSON.stringify(process.execPath)}`,
+      `            args: [${JSON.stringify(MCP_STDIO_FIXTURE)}]`,
+      "            env:",
+      "              PASEO_E2E_MCP_TOOLS: alpha,beta",
+      '        prompt: [{ text: "Reply with exactly denied-tools-ready. Do not call tools." }] ',
+      "        allow_outputs:",
+      "          - type: discord.reply",
+    ].join("\n");
+    const response = await fetch(`${this.requireProxy().origin}/api/v1/configurations/install`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${MACHINE_KEY}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ projectSlug: PROJECT_SLUG, files: configurationBundleFixture(yaml) }),
+    });
+    if (response.status !== 201)
+      throw new Error(
+        `install denied-tools configuration returned HTTP ${response.status}: ${await response.text()}`,
+      );
+    await this.enableConversationContinuation("e2e-discord");
+  }
+
+  /**
    * Installs a Slack trigger whose MCP server asks for confirmation before its
    * tool answers. `timeout_seconds` keeps a broken case short.
    */
@@ -780,6 +885,61 @@ export class HubE2E {
       failureReason: run.rows[0]?.failure_reason ?? null,
       notice: typeof notice?.["text"] === "string" ? notice["text"] : null,
     };
+  }
+
+  /**
+   * Waits until the daemon has stored an OpenCode session for a trigger that
+   * denies tools, then returns the stored deny list and the daemon log.
+   */
+  async deniedToolsSession(deliveryId: string): Promise<{
+    agentId: string;
+    sessionId: string;
+    deniedTools: readonly string[];
+    providerOptions: Record<string, unknown> | undefined;
+    log: string;
+  }> {
+    await this.executionForTestTriggerDelivery(deliveryId);
+    const deadline = Date.now() + 60_000;
+    let seen = "no agent files";
+    while (Date.now() < deadline) {
+      const records = await this.readStoredDaemonAgents();
+      seen = records.map(describeStoredAgent).join("\n") || "no agent files";
+      const agent = records.find((record) => {
+        const sessionId = storedSessionId(record);
+        return (
+          record.config?.deniedTools?.includes("local_beta") === true &&
+          sessionId !== undefined &&
+          sessionId.length > 0
+        );
+      });
+      const sessionId = agent === undefined ? undefined : storedSessionId(agent);
+      const deniedTools = agent?.config?.deniedTools;
+      if (agent !== undefined && sessionId !== undefined && deniedTools !== undefined) {
+        return {
+          agentId: agent.id,
+          sessionId,
+          deniedTools,
+          providerOptions: agent.config?.providerOptions,
+          log: this.requireSource().daemonLog(),
+        };
+      }
+      await new Promise((done) => setTimeout(done, 200));
+    }
+    const home = this.requireSource().paths.paseoHome;
+    const listing = await readdir(home).catch((error: unknown) => [String(error)]);
+    const log = this.requireSource().daemonLog();
+    const relevant = log
+      .split("\n")
+      .filter((line) =>
+        /denied|error|Error|opencode|OpenCode|create_agent|unrecognized|Unrecognized|cannot deny/iu.test(
+          line,
+        ),
+      )
+      .slice(-40)
+      .join("\n");
+    throw new Error(
+      `Timed out waiting for OpenCode session for a trigger that denies tools\nhome=${home} entries=${listing.join(",")}\n${seen}\n${relevant}`,
+    );
   }
 
   async installRealAgentConfiguration(provider: RealAgentProvider): Promise<void> {
@@ -1586,6 +1746,20 @@ export class HubE2E {
     };
   }
 
+  private async readStoredDaemonAgents(): Promise<LooseStoredAgent[]> {
+    const agentsRoot = join(this.requireSource().paths.paseoHome, "agents");
+    const files = await readdir(agentsRoot, { recursive: true }).catch(() => [] as string[]);
+    const records = await Promise.all(
+      files
+        .filter((file) => file.endsWith(".json"))
+        .map(async (file) => {
+          const value: unknown = JSON.parse(await readFile(join(agentsRoot, file), "utf8"));
+          return LooseStoredAgentSchema.safeParse(value).data;
+        }),
+    );
+    return records.filter((record): record is LooseStoredAgent => record !== undefined);
+  }
+
   private async persistedDaemonAgents(executionId: string) {
     const agentsRoot = join(this.requireSource().paths.paseoHome, "agents");
     const files = await readdir(agentsRoot, { recursive: true }).catch(() => []);
@@ -2010,7 +2184,7 @@ export class HubE2E {
       .join("\n");
     const daemon = (this.source?.daemonLog() ?? "not started")
       .split("\n")
-      .filter((line) => /elicit|permission|mcp|agent_create|agent a|error|warn/i.test(line))
+      .filter((line) => /elicit|permission|mcp|agent_create|agent a|error|warn|denied/i.test(line))
       .slice(-40)
       .join("\n");
     return `${processLogs}\ndaemon:\n${daemon}\nproxy:\n${this.proxy?.evidence() ?? "not started"}`;

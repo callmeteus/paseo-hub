@@ -34,6 +34,10 @@ export interface MessageCatalog {
   "failure.mcpUnsetEnv": (params: MessageParams) => string;
   "failure.mcpHeader": (params: MessageParams) => string;
   "failure.mcpUnsupported": (params: MessageParams) => string;
+  /** The connected machine does not advertise that it can withhold tools. */
+  "failure.deniedToolsUnsupported": (params: MessageParams) => string;
+  /** The selected provider has no way to withhold the tools this trigger names. */
+  "failure.deniedToolsProvider": (params: MessageParams) => string;
   "failure.githubRepositoryAccess": (params: MessageParams) => string;
   "failure.githubAccess": (params: MessageParams) => string;
   "outbound.tooLong": (params: MessageParams) => string;
@@ -147,6 +151,10 @@ export const en: MessageCatalog = {
     `I could not start: the tool server \`${text(params, "server")}\` has a value the Hub cannot resolve. Nobody needs to repeat the request: tell whoever looks after that server.`,
   "failure.mcpUnsupported": (params) =>
     `I could not start: this machine cannot check the tool server \`${text(params, "server")}\`. Nobody needs to repeat the request: tell whoever looks after that machine.`,
+  "failure.deniedToolsUnsupported": () =>
+    "I could not start: this machine cannot withhold tools, and this trigger withholds some. Nobody needs to repeat the request: tell whoever looks after that machine.",
+  "failure.deniedToolsProvider": (params) =>
+    `I could not start: the provider \`${text(params, "provider")}\` cannot withhold tools, and this trigger withholds some. Nobody needs to repeat the request: tell whoever looks after that machine.`,
   "failure.githubRepositoryAccess": (params) =>
     `I could not get GitHub access for ${text(params, "repository")}${text(params, "status")}. Nobody needs to repeat the request: tell whoever looks after the Hub.`,
   "failure.githubAccess": (params) =>
@@ -252,6 +260,10 @@ export const ptBR: MessageCatalog = {
     `Não consegui começar: o servidor de ferramentas \`${text(params, "server")}\` tem um valor que o Hub não consegue resolver. Ninguém precisa repetir o pedido: avise quem cuida do servidor.`,
   "failure.mcpUnsupported": (params) =>
     `Não consegui começar: esta máquina não confere o servidor de ferramentas \`${text(params, "server")}\`. Ninguém precisa repetir o pedido: avise quem cuida da máquina.`,
+  "failure.deniedToolsUnsupported": () =>
+    "Não consegui começar: esta máquina não consegue negar ferramentas, e este gatilho nega algumas. Ninguém precisa repetir o pedido: avise quem cuida da máquina.",
+  "failure.deniedToolsProvider": (params) =>
+    `Não consegui começar: o provedor \`${text(params, "provider")}\` não consegue negar ferramentas, e este gatilho nega algumas. Ninguém precisa repetir o pedido: avise quem cuida da máquina.`,
   "failure.githubRepositoryAccess": (params) =>
     `Não consegui acesso ao GitHub para o repositório ${text(params, "repository")}${text(params, "status")}. Ninguém precisa repetir o pedido: avise quem cuida do Hub.`,
   "failure.githubAccess": (params) =>
@@ -357,6 +369,8 @@ export const MESSAGE_KEYS: readonly MessageKey[] = [
   "failure.mcpUnsetEnv",
   "failure.mcpHeader",
   "failure.mcpUnsupported",
+  "failure.deniedToolsUnsupported",
+  "failure.deniedToolsProvider",
   "failure.githubRepositoryAccess",
   "failure.githubAccess",
   "outbound.tooLong",

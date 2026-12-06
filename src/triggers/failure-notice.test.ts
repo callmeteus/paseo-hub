@@ -230,6 +230,40 @@ it("never leaks the raw failure reason into the notice", async () => {
   }
 });
 
+it("tells the conversation when tools cannot be withheld", async () => {
+  assert.equal(
+    await agentFailureNotice("denied_tools_unsupported", "org-1", async () => {
+      throw new Error("should not need a billing URL");
+    }),
+    "I could not start: this machine cannot withhold tools, and this trigger withholds some. Nobody needs to repeat the request: tell whoever looks after that machine.",
+  );
+  assert.match(
+    await agentFailureNotice(
+      "denied_tools_unsupported",
+      "org-1",
+      async () => {
+        throw new Error("should not need a billing URL");
+      },
+      { locale: "pt-BR" },
+    ),
+    /não consegue negar ferramentas/u,
+  );
+  assert.equal(
+    await agentFailureNotice("Provider 'codex' cannot deny tools", "org-1", async () => {
+      throw new Error("should not need a billing URL");
+    }),
+    "I could not start: the provider `codex` cannot withhold tools, and this trigger withholds some. Nobody needs to repeat the request: tell whoever looks after that machine.",
+  );
+  assert.equal(
+    (
+      await agentFailureNotice("Provider 'codex' cannot deny tools", "org-1", async () => {
+        throw new Error("should not need a billing URL");
+      })
+    ).includes("Provider 'codex' cannot deny tools"),
+    false,
+  );
+});
+
 it("tells the conversation which tool server failed, without the header", async () => {
   const missing = mcpPreflightReason({
     server: "tools",

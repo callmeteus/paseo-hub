@@ -17,7 +17,7 @@ permissions:
 # companion PR creator commits it. Source-built jobs deliberately fail until it
 # is one exact 40-character SHA; mutable refs and repository variables are forbidden.
 env:
-  PASEO_E2E_COMMIT: 1b14253d838cc6387d2324e1cc6f2bda6a29391c
+  PASEO_E2E_COMMIT: 4cfaa7b1c915a5243f33325047aee24d8c3fd8ac
 
 jobs:
   typecheck:

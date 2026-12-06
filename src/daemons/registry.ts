@@ -61,6 +61,7 @@ interface ActiveSocket {
   providerSnapshotSupported: boolean;
   automationFilesSupported: boolean;
   mcpPreflightSupported: boolean;
+  deniedToolsSupported: boolean;
 }
 
 export type DaemonSessionProtocol = "legacy" | "session-v1";
@@ -121,6 +122,7 @@ export class ActiveDaemonRegistry {
       providerSnapshotSupported: false,
       automationFilesSupported: false,
       mcpPreflightSupported: false,
+      deniedToolsSupported: false,
     };
     this.active.set(daemon.id, active);
     previous?.agents.close();
@@ -189,6 +191,7 @@ export class ActiveDaemonRegistry {
       validateAgentConfiguration: (agent) => this.validateAgentConfiguration(daemonId, agent),
       automationFilesSupported: active.automationFilesSupported,
       mcpPreflightSupported: active.mcpPreflightSupported,
+      deniedToolsSupported: active.deniedToolsSupported,
       preflightMcpServers: (servers, cwd) => active.agents.preflightMcpServers(servers, cwd),
     };
   }
@@ -330,6 +333,7 @@ export class ActiveDaemonRegistry {
         serverInfo.data.message.payload.features?.providersSnapshot === true,
         serverInfo.data.message.payload.features?.hubAutomationFiles === true,
         serverInfo.data.message.payload.features?.hubMcpPreflight === true,
+        serverInfo.data.message.payload.features?.hubDeniedTools === true,
       );
       return;
     }
@@ -392,6 +396,7 @@ export class ActiveDaemonRegistry {
     providerSnapshotSupported = false,
     automationFilesSupported = false,
     mcpPreflightSupported = false,
+    deniedToolsSupported = false,
   ): void {
     if (!samePermissions(permissions, active.daemon.permissions)) {
       active.socket.close(4403, "daemon session permissions do not match enrollment");
@@ -400,6 +405,7 @@ export class ActiveDaemonRegistry {
     active.providerSnapshotSupported = providerSnapshotSupported;
     active.automationFilesSupported = automationFilesSupported;
     active.mcpPreflightSupported = mcpPreflightSupported;
+    active.deniedToolsSupported = deniedToolsSupported;
     this.markReady(active);
   }
 

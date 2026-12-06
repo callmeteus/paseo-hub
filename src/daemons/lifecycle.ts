@@ -668,6 +668,21 @@ export class DaemonDispatchLifecycle {
       provider,
       hubExecutionEnv.executionId,
     );
+    const deniedTools = materialized.intent.deniedTools;
+    if (
+      deniedTools !== undefined &&
+      deniedTools.length > 0 &&
+      connection.deniedToolsSupported !== true
+    ) {
+      this.logger.warn(
+        {
+          provider: materialized.intent.agent.provider,
+          deniedToolCount: deniedTools.length,
+        },
+        "daemon does not advertise hubDeniedTools; refused a trigger that denies tools",
+      );
+      throw new DaemonDispatchFailure("denied_tools_unsupported");
+    }
     const base = await buildCreateAgentOptions(
       materialized.intent,
       hubExecutionEnv,
@@ -2302,6 +2317,7 @@ const DISPATCH_PREPARATION_FAILURE_CODES = new Set([
   "slack_trigger_unavailable",
   "automation_files_unreadable",
   "automation_files_unsupported",
+  "denied_tools_unsupported",
 ]);
 
 function isDurablePrelaunchFailure(error: unknown): error is DaemonDispatchFailure {
@@ -2314,7 +2330,6 @@ function providerOptionsFor(
   const providerOptions = executionProviderOptions({
     provider: intent.agent.provider,
     options: intent.agent.options,
-    deniedTools: intent.deniedTools,
     allowQuestions: intent.allowQuestions,
   });
   return providerOptions === undefined ? {} : { providerOptions };
@@ -2367,6 +2382,9 @@ async function buildCreateAgentOptions(
           worktree: intent.environment.worktree,
         }),
     ...(automationFiles.length === 0 ? {} : { automationFiles }),
+    ...(intent.deniedTools === undefined || intent.deniedTools.length === 0
+      ? {}
+      : { deniedTools: [...intent.deniedTools] }),
   };
 }
 

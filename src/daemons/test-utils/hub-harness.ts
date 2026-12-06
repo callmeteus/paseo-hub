@@ -184,6 +184,7 @@ export class HubHarness {
   private completionGate: { promise: Promise<void>; release(): void } | undefined;
   private failureHookFails = false;
   private acceptanceHookFails = false;
+  private deniedToolsSupported = true;
   private acceptanceGate: { promise: Promise<void>; release(): void } | undefined;
   private materializationGate: { promise: Promise<void>; release(): void } | undefined;
   private recoveryRefreshGate:
@@ -277,6 +278,14 @@ export class HubHarness {
     } as const;
   }
 
+  withoutDeniedToolsSupport(): void {
+    this.deniedToolsSupported = false;
+  }
+
+  private createTestDaemon(): TestDaemon {
+    return TestDaemon.create(this.origin, { deniedToolsSupported: this.deniedToolsSupported });
+  }
+
   async connectDaemon(
     token?: string,
     permissions: readonly string[] = ["hub.execute"],
@@ -285,7 +294,7 @@ export class HubHarness {
       token === undefined ? await this.issueEnrollment() : { status: 201 as const, token };
     if (issued.status !== 201 || !("token" in issued))
       throw new Error("Enrollment token was not issued");
-    this.connectedDaemon = this.bindConnectedDaemon(TestDaemon.create(this.origin));
+    this.connectedDaemon = this.bindConnectedDaemon(this.createTestDaemon());
     const daemon = await this.connectedDaemon.enroll(issued.token, undefined, permissions);
     await this.connectedDaemon.connect(daemon);
     await this.observeConnectedPresence(daemon.daemonId);
@@ -297,7 +306,7 @@ export class HubHarness {
     if (issued.status !== 201 || !("token" in issued)) {
       throw new Error("Enrollment token was not issued");
     }
-    return TestDaemon.create(this.origin).enroll(issued.token, hostname);
+    return this.createTestDaemon().enroll(issued.token, hostname);
   }
 
   async enrollLegacyDaemon(): Promise<{ daemonId: string; scopes: string[] }> {
@@ -305,7 +314,7 @@ export class HubHarness {
     if (issued.status !== 201 || !("token" in issued)) {
       throw new Error("Enrollment token was not issued");
     }
-    const daemon = TestDaemon.create(this.origin);
+    const daemon = this.createTestDaemon();
     const enrollment = await daemon.enrollLegacy(issued.token);
     return { daemonId: enrollment.daemonId, scopes: enrollment.scopes };
   }
@@ -390,12 +399,12 @@ export class HubHarness {
     const issued = await this.issueEnrollment();
     if (issued.status !== 201 || !("token" in issued))
       throw new Error("Enrollment token was not issued");
-    this.connectedDaemon = this.bindConnectedDaemon(TestDaemon.create(this.origin));
+    this.connectedDaemon = this.bindConnectedDaemon(this.createTestDaemon());
     const first = await this.connectedDaemon.enroll(issued.token, "Replay Host.local");
     const replay = await this.connectedDaemon.enroll(issued.token, "Replay Host.local");
     await this.connectedDaemon.connect(replay);
     await this.observeConnectedPresence(replay.daemonId);
-    const contender = TestDaemon.create(this.origin);
+    const contender = this.createTestDaemon();
     const consumedTokenStatus = await contender.enrollmentStatus(issued.token);
     const persisted = await Promise.all([
       this.requireDatabase().findDaemonById(first.daemonId),
@@ -518,7 +527,7 @@ export class HubHarness {
   }
 
   async consumeEnrollment(token: string): Promise<number> {
-    const daemon = TestDaemon.create(this.origin);
+    const daemon = this.createTestDaemon();
     return daemon.enrollmentStatus(token);
   }
 
@@ -839,6 +848,7 @@ export class HubHarness {
       prompt: agent["prompt"],
       thinkingOptionId: agent["thinkingOptionId"],
       providerOptions: agent["providerOptions"],
+      deniedTools: agent["deniedTools"],
       toolPolicy: agent["toolPolicy"],
       env: agent["env"],
       mcpServers,
@@ -2251,11 +2261,18 @@ class TestDaemon {
     readonly daemonId: string,
     readonly slug: string,
     private readonly credential: string,
+    private readonly deniedToolsSupported: boolean,
     private readonly webSocketUrl?: string,
   ) {}
-  static create(origin: string): TestDaemon {
+  static create(origin: string, options?: { deniedToolsSupported?: boolean }): TestDaemon {
     const id = randomUUID();
-    return new TestDaemon(origin, id, `daemon-${id.slice(0, 8)}`, randomUUID());
+    return new TestDaemon(
+      origin,
+      id,
+      `daemon-${id.slice(0, 8)}`,
+      randomUUID(),
+      options?.deniedToolsSupported !== false,
+    );
   }
   async enroll(
     token: string,
@@ -2387,6 +2404,7 @@ class TestDaemon {
       this.daemonId,
       this.slug,
       this.credential,
+      this.deniedToolsSupported,
       webSocketUrl.toString(),
     );
     for (const [agentId, agent] of this.agents) replacement.agents.set(agentId, agent);
@@ -2678,7 +2696,12 @@ class TestDaemon {
           status: "server_info",
           serverId: this.daemonId,
           permissions: this.permissions,
-          features: { hubAgentRpc: true, agentRequestReceipts: true, backgroundWorkspaces: true },
+          features: {
+            hubAgentRpc: true,
+            agentRequestReceipts: true,
+            backgroundWorkspaces: true,
+            ...(this.deniedToolsSupported ? { hubDeniedTools: true } : {}),
+          },
         },
       });
       return;
