@@ -238,7 +238,7 @@ async function main(): Promise<void> {
     signingSecret: SLACK_E2E_SIGNING_SECRET,
     accept: () => Promise.reject(new Error("an elicitation click is not a provider event")),
     settleElicitation: async (input) => {
-      const settled = settleElicitationClick({
+      const settled = await settleElicitationClick({
         requestId: input.requestId,
         decision: input.decision,
         actor: input.actor,

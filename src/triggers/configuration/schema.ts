@@ -525,12 +525,29 @@ function parseDocumentRun(value: unknown, context: z.RefinementCtx): DocumentRun
 
 const RunSchema = z.unknown().transform((value, context) => parseDocumentRun(value, context));
 
+const TriggerValueSchema = z.custom<string | readonly string[]>(
+  (value) =>
+    (typeof value === "string" && value.length > 0) ||
+    (Array.isArray(value) &&
+      value.length > 0 &&
+      value.every((item) => typeof item === "string" && item.length > 0)),
+  { message: "value must be a non-empty string or a non-empty list of non-empty strings" },
+);
+
 export const TriggerDocumentSchema = z
   .object({
     name: z.string().regex(IDENTIFIER),
     enabled: z.boolean().default(true),
     on: z.record(z.string().regex(EVENT_NAME), TriggerEventSchema),
     inputs: z.record(z.string().regex(IDENTIFIER), TriggerInputSchema).optional(),
+    /**
+     * Names shared by the prompt, included instructions, and confirmation lists.
+     *
+     * Each name is an identifier. Each value is a non-empty string or a non-empty
+     * list of non-empty strings. `${{ values.NAME }}` reads it. A missing name is
+     * an error. See docs/trigger-values.md.
+     */
+    values: z.record(z.string(), TriggerValueSchema).optional(),
     /** A distinct whole-trigger deadline; new one-run triggers normally omit it. */
     max_runtime: z.string().min(1).optional(),
     run: RunSchema,
@@ -546,6 +563,16 @@ export const TriggerDocumentSchema = z
         path: ["on"],
         message: "at least one event is required",
       });
+    }
+    for (const name of Object.keys(trigger.values ?? {})) {
+      if (!IDENTIFIER.test(name)) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["values", name],
+          message:
+            "value name must start with a lowercase letter and use only lowercase letters, numbers, underscores, or hyphens",
+        });
+      }
     }
     if (
       "agent" in trigger.run &&

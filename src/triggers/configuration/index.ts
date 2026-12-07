@@ -90,6 +90,8 @@ export function compileTriggerDocument(yaml: string): CompiledTriggerDocument {
       steps: flattened === undefined ? [legacyAgentStep(authored, allowOutputs)] : flattened.steps,
     };
     if (authored.inputs !== undefined) compiledTrigger.inputs = authored.inputs;
+    const valueExpressions = literalValueExpressions(authored.values);
+    if (valueExpressions !== undefined) compiledTrigger.values = valueExpressions;
     if (authored.run.locale !== undefined) {
       compiledTrigger.locale = authored.run.locale;
     }
@@ -319,4 +321,22 @@ function legacyAgentStep(
 
 function internalEventName(name: string, index: number, named: number): string {
   return index === named ? name : `${name}-event-${String(index + 1)}`;
+}
+
+/**
+ * Stores document values as expression literals the workflow compiler already evaluates.
+ *
+ * A string stays a string. A list stays a list. Quoting them keeps a plain word
+ * from being read as a path.
+ *
+ * @param values - Names declared on the trigger document
+ * @returns Expression source for each name, or undefined when the document has none
+ */
+function literalValueExpressions(
+  values: TriggerDocument["values"],
+): Record<string, string> | undefined {
+  if (values === undefined) return undefined;
+  return Object.fromEntries(
+    Object.entries(values).map(([name, value]) => [name, JSON.stringify(value)]),
+  );
 }

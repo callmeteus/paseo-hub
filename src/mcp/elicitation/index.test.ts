@@ -193,7 +193,7 @@ describe("elicitation cards", () => {
     expect(posted.allowLabel).toBe("Liberar");
     expect(posted.declineLabel).toBe("Recusar");
 
-    const settled = settleElicitationClick({
+    const settled = await settleElicitationClick({
       requestId: "req-1",
       decision: "allow",
       actor: { id: "U1" },
@@ -227,7 +227,7 @@ describe("elicitation cards", () => {
     expect(opened?.title).toBe("Restart the app?");
     expect(revealElicitationDetails("req-expand")?.expanded).toBe(false);
 
-    settleElicitationClick({
+    await settleElicitationClick({
       requestId: "req-expand",
       decision: "allow",
       actor: { id: "U1" },
@@ -256,7 +256,7 @@ describe("elicitation cards", () => {
     expect(poster.post.mock.calls[0]![0].details).toContain("luckymaker-prod");
     expect(poster.post.mock.calls[0]![0].details).not.toContain("Ferramenta");
 
-    settleElicitationClick({ requestId: "req-2", decision: "decline", actor: { id: "U1" } });
+    await settleElicitationClick({ requestId: "req-2", decision: "decline", actor: { id: "U1" } });
     await expect(answer).resolves.toEqual({ action: "decline" });
   });
 
@@ -277,7 +277,7 @@ describe("elicitation cards", () => {
     });
     await vi.waitFor(() => expect(poster.post).toHaveBeenCalled());
 
-    const refused = settleElicitationClick({
+    const refused = await settleElicitationClick({
       requestId: "req-3",
       decision: "allow",
       actor: { id: "U9", username: "stranger" },
@@ -285,7 +285,7 @@ describe("elicitation cards", () => {
     expect(refused?.notice).toContain("Só U1, sre-devops pode responder");
     expect(refused?.line).toBe("");
     // Still waiting: the card was not settled by a stranger.
-    const later = settleElicitationClick({
+    const later = await settleElicitationClick({
       requestId: "req-3",
       decision: "allow",
       actor: { id: "U1" },
@@ -311,9 +311,9 @@ describe("elicitation cards", () => {
     });
     expect(answer).toEqual({ action: "decline" });
     expect(poster.post.mock.calls[0]![0].text).toContain("duration");
-    expect(
+    await expect(
       settleElicitationClick({ requestId: "req-4", decision: "allow", actor: { id: "U1" } }),
-    ).toBeUndefined();
+    ).resolves.toBeUndefined();
   });
 
   it("declines what nobody answers before the deadline", async () => {

@@ -16,6 +16,7 @@ import {
   LOAD_INSTRUCTION_PROSE,
   PromptInstructionError,
   readPromptInstruction,
+  renderLoadedInstruction,
 } from "./prompt-instructions.js";
 
 const context = {
@@ -25,6 +26,31 @@ const context = {
   steps: {},
   values: {},
 };
+
+describe("renderLoadedInstruction", () => {
+  it("renders a trigger value in a catalog file and leaves a file without one unchanged", () => {
+    assert.equal(
+      renderLoadedInstruction(
+        "Confirmers: ${{ values.operators }}",
+        { operators: ["admins"] },
+        "prompt",
+        "exec-1",
+      ),
+      'Confirmers: ["admins"]',
+    );
+    assert.equal(
+      renderLoadedInstruction("No expression here.", { operators: ["admins"] }, "prompt", "exec-1"),
+      "No expression here.",
+    );
+  });
+
+  it("names a missing value instead of returning the template", () => {
+    assert.throws(
+      () => renderLoadedInstruction("Who: ${{ values.missing }}", {}, "prompt", "exec-1"),
+      /value missing is unavailable/u,
+    );
+  });
+});
 
 describe("composeLaunchPrompt", () => {
   it("joins included instructions and the automation text in YAML order", async () => {

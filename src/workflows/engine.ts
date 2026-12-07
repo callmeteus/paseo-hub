@@ -1356,6 +1356,7 @@ async function buildStepIntent(
       configurationRevisionId: run.configurationRevisionId,
       hubConfig: configuration,
     }),
+    ...launchValueField(context),
     ...continuationLaunch(step, agent, environment, run, context),
     ...declaredServerLaunch(step, priorEnvFiles),
     workflowStepRunId: stepRunId,
@@ -1492,6 +1493,21 @@ function providerForTriggerContext(
     return undefined;
   }
   return providers.find((provider) => provider.name === triggerContext.provider);
+}
+
+function launchValueField(
+  context: ExpressionContext,
+): { values: Readonly<Record<string, JsonValue>> } | Record<string, never> {
+  const values: Record<string, JsonValue> = {};
+  for (const [name, expression] of Object.entries(context.values)) {
+    try {
+      values[name] = evaluateExpression(expression, context);
+    } catch (error) {
+      if (error instanceof ExpressionEvaluationError) continue;
+      throw error;
+    }
+  }
+  return Object.keys(values).length === 0 ? {} : { values };
 }
 
 function composeValues(

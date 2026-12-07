@@ -116,7 +116,7 @@ export function createTelegramRegistration(
   const webhookUrl = telegramWebhookUrl(options.publicBaseUrl);
   const source = createTelegramSource({
     settleElicitation: async (input) => {
-      const settled = settleElicitationClick({
+      const settled = await settleElicitationClick({
         requestId: input.requestId,
         decision: input.decision,
         actor:

@@ -4,6 +4,7 @@ import { CompiledMcpServersSchema, type CompiledMcpServers } from "../schema.js"
 import type { HubMcpElicitationAction, HubMcpElicitationRequest } from "../../hub/protocol.js";
 import { logger } from "../../logger.js";
 import { message, type Locale } from "../../i18n/messages.js";
+import { approverPluginReference, lookupApproverIds } from "../../approvers/plugins.js";
 
 /**
  * MCP confirmations a Hub execution is blocked on.
@@ -118,6 +119,8 @@ interface PendingElicitation extends ElicitationCardView {
   messageTs: string;
   approvers: ElicitationApprovers;
   timer: NodeJS.Timeout;
+  /** A plugin lookup is in flight. Another click waits until it finishes. */
+  resolving: boolean;
   settled: boolean;
   resolve: (answer: { action: HubMcpElicitationAction; content?: Record<string, unknown> }) => void;
 }
@@ -277,9 +280,11 @@ export function requiredElicitationFields(requestedSchema: unknown): string[] {
 }
 
 /**
- * Whether this person may answer.
+ * Whether this person may answer without asking a plugin.
  *
  * `*` opens it to the conversation; otherwise an id or username has to match.
+ * An entry shaped as `<plugin>:<argument>` is not a username: only the plugin
+ * can grant it, and that happens when the click is settled.
  */
 export function mayAnswer(
   approvers: ElicitationApprovers,
@@ -288,7 +293,7 @@ export function mayAnswer(
     username?: string | undefined;
   },
 ): boolean {
-  const entries = approvers.entries;
+  const entries = approvers.entries.filter((entry) => approverPluginReference(entry) === undefined);
   if (entries.length === 0) return false;
   if (entries.includes("*")) return true;
   if (entries.includes(actor.id)) return true;
@@ -426,6 +431,7 @@ export async function handleElicitationRequest(
       messageTs: posted.messageTs,
       approvers,
       timer,
+      resolving: false,
       settled: false,
       resolve,
     });
@@ -448,25 +454,40 @@ export async function handleElicitationRequest(
 /**
  * Applies one click to the card it belongs to.
  *
+ * Plugin entries are resolved now, against the platform of the click. An
+ * unknown plugin or a thrown error does not grant the click. A literal id,
+ * username, or `*` still can.
+ *
  * @returns The outcome for the provider to draw, or undefined when the request
  * is unknown (it expired, was answered, or belongs to another deployment)
  */
-export function settleElicitationClick(
+export async function settleElicitationClick(
   input: ElicitationClickInput,
-): ElicitationClickOutcome | undefined {
+): Promise<ElicitationClickOutcome | undefined> {
   const entry = pending.get(input.requestId);
-  if (entry === undefined || entry.settled) return undefined;
+  if (entry === undefined || entry.settled || entry.resolving) return undefined;
   const locale = localeOf(entry.target) ?? input.locale;
-  if (!mayAnswer(entry.approvers, input.actor)) {
+  let allowed = mayAnswer(entry.approvers, input.actor);
+  if (!allowed) {
+    entry.resolving = true;
+    try {
+      allowed = await pluginAllows(entry, input.actor.id);
+    } finally {
+      entry.resolving = false;
+    }
+  }
+  const current = pending.get(input.requestId);
+  if (current === undefined || current.settled) return undefined;
+  if (!allowed) {
     return {
-      target: entry.target,
-      messageTs: entry.messageTs,
-      text: entry.text,
-      title: entry.title,
-      body: entry.body,
+      target: current.target,
+      messageTs: current.messageTs,
+      text: current.text,
+      title: current.title,
+      body: current.body,
       line: "",
       notice: message(locale, "elicitation.notApprover", {
-        approvers: entry.approvers.entries.join(", "),
+        approvers: current.approvers.entries.join(", "),
       }),
     };
   }
@@ -497,6 +518,44 @@ export function settleElicitationClick(
       user: actorLabel(input.actor, entry.target),
     }),
   };
+}
+
+/**
+ * Whether a plugin entry grants this platform id.
+ *
+ * A missing plugin or a thrown resolve does not grant. The log names the
+ * plugin, the argument, and the reason. Successful id lists are not logged.
+ *
+ * @param entry - The card waiting for a click
+ * @param actorId - Id of the person who clicked, on that platform
+ * @returns True when one plugin returned this id
+ */
+async function pluginAllows(entry: PendingElicitation, actorId: string): Promise<boolean> {
+  for (const candidate of entry.approvers.entries) {
+    const reference = approverPluginReference(candidate);
+    if (reference === undefined) continue;
+    const resolved = await lookupApproverIds(reference.name, reference.argument, {
+      provider: entry.target.provider,
+    });
+    if (!resolved.ok) {
+      logger.warn(
+        {
+          operation: "mcp.elicitation.approver",
+          executionId: entry.executionId,
+          server: entry.server,
+          tool: entry.tool,
+          plugin: reference.name,
+          argument: reference.argument,
+          provider: entry.target.provider,
+          reason: resolved.reason,
+        },
+        "MCP elicitation approver plugin refused the click",
+      );
+      continue;
+    }
+    if (resolved.ids.includes(actorId)) return true;
+  }
+  return false;
 }
 
 /**

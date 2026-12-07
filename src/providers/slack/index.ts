@@ -205,7 +205,7 @@ export function createSlackRegistration(
         .catch(() => undefined);
     },
     settleElicitation: async (input) => {
-      const settled = settleElicitationClick({
+      const settled = await settleElicitationClick({
         requestId: input.requestId,
         decision: input.decision,
         actor: input.actor,

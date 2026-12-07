@@ -30,10 +30,11 @@ import {
   type OutputExecutorRegistry,
   type OutputToolSchema,
 } from "./outputs.js";
+import { ExpressionEvaluationError, ExpressionSyntaxError } from "../workflows/expression.js";
 import {
   PromptInstructionError,
   readPromptInstruction,
-  splitInstructionDocument,
+  renderLoadedInstruction,
 } from "../workflows/prompt-instructions.js";
 import { SlackAgentSurfaceError } from "../triggers/slack/agent-surface.js";
 import { SlackOutboundTextError } from "../triggers/slack/outbound.js";
@@ -575,9 +576,17 @@ async function loadInstructionCall(execution: AgentExecutionRecord, args: Record
       path: match.path,
       root: match.root,
     });
-    return toolSuccess(splitInstructionDocument(content).body);
+    return toolSuccess(
+      renderLoadedInstruction(content, intent.values, intent.prompt, execution.id),
+    );
   } catch (error) {
-    if (error instanceof PromptInstructionError) return toolFailure(error.message);
+    if (
+      error instanceof PromptInstructionError ||
+      error instanceof ExpressionSyntaxError ||
+      error instanceof ExpressionEvaluationError
+    ) {
+      return toolFailure(error.message);
+    }
     const failure = reportFailure(error, {
       operation: "execution_capability.load_instruction",
       component: "execution_capabilities",

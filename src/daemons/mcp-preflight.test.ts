@@ -296,6 +296,7 @@ function lifecycleFor(
     },
     refreshProviderSnapshot: async () => {},
     validateAgentConfiguration: async () => ({ valid: true }),
+    deniedToolsSupported: true,
     mcpPreflightSupported: supported,
     preflightMcpServers:
       preflight ??
