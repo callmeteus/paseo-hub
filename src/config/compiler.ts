@@ -858,6 +858,7 @@ function compileTrigger(
   compileAt([...triggerPath, "steps"], () =>
     validateEnvironmentInputChoices(trigger, inputs, environmentNames, environments),
   );
+  const values = compileValues(trigger);
   const steps = trigger.steps.map((step) =>
     compileStep(
       trigger,
@@ -867,9 +868,9 @@ function compileTrigger(
       resolvedPromptPartials,
       namedAgents,
       deferUnbundledIncludes,
+      values,
     ),
   );
-  const values = compileValues(trigger);
   const compiled = {
     name: trigger.name,
     ...(sourceFile === undefined ? {} : { sourceFile }),
@@ -1017,6 +1018,7 @@ function compileStep(
   resolvedPromptPartials: ResolvedPromptPartials | undefined,
   namedAgents: Readonly<Record<string, CompiledAgent>>,
   deferUnbundledIncludes: boolean,
+  values: Readonly<Record<string, Expression>>,
 ): CompiledStep {
   const stepPath = ["triggers", trigger.name, "steps", step.id] as const;
   if ("wait" in step || isAuthoredEnvStep(step) || "http" in step || "notice" in step) {
@@ -1110,17 +1112,28 @@ function compileStep(
     autoArchive: step.auto_archive ?? false,
     background: step.background ?? false,
     ...compiledQuestionPolicy(step),
-    ...compiledServerFields(step),
+    ...compiledServerFields(step, values, stepPath),
   };
 }
 
-function compiledServerFields(step: {
-  denied_tools?: readonly string[] | undefined;
-  mcp_servers?: Parameters<typeof compileMcpServers>[0] | undefined;
-}): { deniedTools?: string[]; mcpServers?: CompiledMcpServers } {
+function compiledServerFields(
+  step: {
+    denied_tools?: readonly string[] | undefined;
+    mcp_servers?: Parameters<typeof compileMcpServers>[0] | undefined;
+  },
+  values: Readonly<Record<string, Expression>>,
+  stepPath: readonly (string | number)[],
+): { deniedTools?: string[]; mcpServers?: CompiledMcpServers } {
+  const servers = step.mcp_servers;
   return {
     ...(step.denied_tools === undefined ? {} : { deniedTools: [...step.denied_tools] }),
-    ...(step.mcp_servers === undefined ? {} : { mcpServers: compileMcpServers(step.mcp_servers) }),
+    ...(servers === undefined
+      ? {}
+      : {
+          mcpServers: compileAt([...stepPath, "mcp_servers"], () =>
+            compileMcpServers(servers, values),
+          ),
+        }),
   };
 }
 

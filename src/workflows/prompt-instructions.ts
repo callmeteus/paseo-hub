@@ -2,7 +2,7 @@ import { readdir, realpath, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { MAX_PROMPT_PARTIAL_CONTENT_BYTES } from "../config/prompt-partial-limits.js";
-import type { CompiledPromptBlock } from "../config/compiler.js";
+import type { CompiledPromptBlock, JsonValue } from "../config/compiler.js";
 import type { LaunchInstruction } from "../dispatcher/launch-machine-intent.js";
 import {
   ExpressionEvaluationError,
@@ -153,6 +153,39 @@ export async function composeLaunchPrompt(input: {
  * @param content - File text
  * @returns The catalog line, already cut to one line, and the body
  */
+/**
+ * Renders `${{ }}` in a catalog file the agent loads after launch.
+ *
+ * The body is the file without its catalog frontmatter. Values are the ones
+ * already evaluated for this launch. A file with no expression is unchanged.
+ * A missing value fails here, with the same message the prompt would use.
+ *
+ * @param content - File text
+ * @param values - Evaluated trigger values, or undefined when this launch has none
+ * @param prompt - Prompt already sent to the agent
+ * @param executionId - This execution's id
+ * @returns The body the tool returns
+ */
+export function renderLoadedInstruction(
+  content: string,
+  values: Readonly<Record<string, JsonValue>> | undefined,
+  prompt: string,
+  executionId: string,
+): string {
+  const body = splitInstructionDocument(content).body;
+  if (values === undefined || !body.includes("${{")) return body;
+  return renderExpressionTemplate(body, {
+    prompt,
+    context: null,
+    inputs: {},
+    steps: {},
+    values: Object.fromEntries(
+      Object.entries(values).map(([name, value]) => [name, { kind: "literal", value }]),
+    ),
+    executionId,
+  });
+}
+
 export function splitInstructionDocument(content: string): { when: string; body: string } {
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(content);
   if (match) {

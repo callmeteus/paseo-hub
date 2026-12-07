@@ -137,6 +137,10 @@ event-native `reply` tool for progress and final responses. Provider or machine 
 controls every unrelated tool. A read-only provider configuration is defense in depth; Hub output
 authorization remains enforced by the execution MCP server.
 
+## Shared trigger values
+
+A trigger document can declare `values` and read them with `${{ values.NAME }}` in the prompt, in included instructions, and in an MCP confirmation list. See [trigger values](docs/trigger-values.md).
+
 ## Scheduled triggers
 
 Choose Schedule in the trigger editor to run agents daily or on selected weekdays, at one or more

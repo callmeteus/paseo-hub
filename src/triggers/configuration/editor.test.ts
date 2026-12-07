@@ -1478,3 +1478,99 @@ run:
     tools: { url: "https://tools.example/mcp", required_tools: ["alpha"] },
   });
 });
+
+const WITH_VALUES = `
+name: tools
+enabled: true
+on:
+  manual.run: {}
+values:
+  operators:
+    - admins
+  note: release carefully
+run:
+  target:
+    daemon: office
+    cwd: /workspace
+  agent:
+    provider: codex
+    mode: agent
+  prompt: "Note: \${{ values.note }}"
+  mcp_servers:
+    tools:
+      url: https://tools.example/mcp
+      elicitation:
+        approvers: "example-group:\${{ values.operators }}"
+`;
+
+test("preserves values and plugin approvers when the form edits another field", () => {
+  const projection = projectTriggerForm(WITH_VALUES);
+  expect(projection.status).toBe("editable");
+  if (projection.status !== "editable") throw new Error(projection.reason);
+  expect(patchTriggerYaml(WITH_VALUES, projection.value)).toBe(WITH_VALUES);
+  const saved = patchTriggerYaml(WITH_VALUES, { ...projection.value, cwd: "/srv" });
+  const value = TriggerDocumentSchema.parse(parseDocument(saved).toJS());
+  const run = singleAgentRun(value.run);
+  expect(value.run.target.cwd).toBe("/srv");
+  expect(value.values).toEqual({ operators: ["admins"], note: "release carefully" });
+  expect(run.prompt).toBe("Note: ${{ values.note }}");
+  expect(run.mcp_servers).toEqual({
+    tools: {
+      url: "https://tools.example/mcp",
+      elicitation: { approvers: "example-group:${{ values.operators }}" },
+    },
+  });
+});
+
+test("preserves values and plugin approvers when a reaction flow is saved", () => {
+  const yaml = `
+name: tools
+enabled: true
+on:
+  manual.run: {}
+values:
+  operators:
+    - admins
+run:
+  target:
+    daemon: office
+    cwd: /workspace
+  reactions:
+    - id: pause
+      wait:
+        for: 5m
+    - id: work
+      agent:
+        provider: codex
+        mode: agent
+      prompt: "Ask \${{ values.operators }}"
+      mcp_servers:
+        tools:
+          url: https://tools.example/mcp
+          elicitation:
+            approvers:
+              - "example-group:\${{ values.operators }}"
+`;
+  const projection = projectTriggerForm(yaml);
+  expect(projection.status).toBe("editable");
+  if (projection.status !== "editable") throw new Error(projection.reason);
+  const flow = projection.value.flow;
+  const pause = flow?.[0];
+  if (flow === undefined || pause?.type !== "wait") throw new Error("expected a wait");
+  const saved = patchTriggerYaml(yaml, {
+    ...projection.value,
+    flow: ReactionFlow.update(flow, pause.id, { duration: "10m" }),
+  });
+  const value = TriggerDocumentSchema.parse(parseDocument(saved).toJS());
+  expect(value.values).toEqual({ operators: ["admins"] });
+  if (!("reactions" in value.run)) throw new Error("expected reactions");
+  const agent = value.run.reactions.find((reaction) => "agent" in reaction);
+  if (agent === undefined || !("agent" in agent)) throw new Error("expected an agent");
+  expect(agent.prompt).toBe("Ask ${{ values.operators }}");
+  expect(agent.mcp_servers).toEqual({
+    tools: {
+      url: "https://tools.example/mcp",
+      elicitation: { approvers: ["example-group:${{ values.operators }}"] },
+    },
+  });
+});

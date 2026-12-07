@@ -57,6 +57,7 @@ import { createInvitationMailer } from "./invitations/index.js";
 import { composeEmailDelivery } from "./email/index.js";
 import { createAccountMailer } from "./auth/account-emails.js";
 import { migrateLegacyProjectTriggers } from "./triggers/migration.js";
+import { loadConfiguredApproverPlugins } from "./approvers/plugins.js";
 
 export function startProductionRuntime(): Promise<ApplicationRuntime> {
   return startApplication(createProductionRuntime);
@@ -235,6 +236,14 @@ async function createProductionRuntime(): Promise<ApplicationRuntime> {
         connectionSlug: connection,
       });
     }
+    // Plugin modules are operator code. A bad declaration is logged and left
+    // unregistered, so a card that names it cannot accept a click by mistake.
+    await loadConfiguredApproverPlugins(process.env).catch((error: unknown) => {
+      reportFailure(error, {
+        operation: "approver_plugin.read_environment",
+        component: "approver_plugins",
+      });
+    });
     const receiptRetention = new ReceiptRetention(runtime);
     resources.own(() => receiptRetention.stop());
     receiptRetention.start();

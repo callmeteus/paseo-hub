@@ -47,6 +47,11 @@ export interface LaunchMachineIntent {
   /** Authored workspace title, already rendered; absent means Hub's default workspace title. */
   title?: string;
   prompt: string;
+  /**
+   * Trigger values evaluated for this launch. A later `load_instruction` reads
+   * them. Absent when the trigger declared none that could be evaluated yet.
+   */
+  values?: Readonly<Record<string, JsonValue>>;
   /** Files `load_instruction` may read for this run. Absent when the prompt has no catalog. */
   instructions?: readonly LaunchInstruction[];
   agent: TriggerAgentConfig;

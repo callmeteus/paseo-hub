@@ -1,4 +1,6 @@
 import { z } from "zod";
+import type { Expression } from "../workflows/expression.js";
+import { expandApproverSource } from "./expand-approvers.js";
 
 /**
  * MCP servers declared on a trigger run or a flow agent.
@@ -18,13 +20,17 @@ export const MAX_ELICITATION_TIMEOUT_SECONDS = 1_200;
 /**
  * Who may release an MCP confirmation, and for how long the card stays usable.
  *
- * `approvers` uses the same entries as `filters.from_users`: an id, a username,
- * or `*` for anyone in the conversation. Absent means only the person whose
- * message started the run.
+ * `approvers` is a list, or one expression such as `${{ values.operators }}`.
+ * Each entry is an id, a username, `*`, `<plugin>:<argument>`, or text that
+ * contains `${{ values.NAME }}`. A list value expands to one entry per item.
+ * Absent means only the person whose message started the run.
+ * See docs/trigger-mcp-servers.md and docs/trigger-values.md.
  */
+const ApproverEntriesSchema = z.union([z.array(z.string().min(1)).min(1), z.string().min(1)]);
+
 const McpElicitationPolicySchema = z
   .object({
-    approvers: z.array(z.string().min(1)).min(1).optional(),
+    approvers: ApproverEntriesSchema.optional(),
     timeout_seconds: z.number().int().min(30).max(MAX_ELICITATION_TIMEOUT_SECONDS).optional(),
   })
   .strict();
@@ -136,17 +142,21 @@ export const CompiledMcpServersSchema = z
 /**
  * Copies declared servers into the compiled step shape.
  *
- * Templates are copied unchanged. Resolution happens when the agent session is
- * created, not while the trigger is compiled.
+ * Header and env templates stay unresolved until the agent session is created.
+ * Approver entries that reference `values` are expanded now, because those
+ * names are fixed when the trigger is compiled. Plugin membership is resolved
+ * later, when someone clicks.
  *
  * @param servers - Servers from the trigger document or the authored step
+ * @param values - Compiled trigger values used by approver entries
  * @returns The compiled servers
  */
 export function compileMcpServers(
   servers: z.infer<typeof DeclaredMcpServersSchema>,
+  values: Readonly<Record<string, Expression>> = {},
 ): CompiledMcpServers {
   const compiled: Record<string, CompiledMcpServer> = {};
-  for (const [name, server] of Object.entries(servers)) compiled[name] = compileOne(server);
+  for (const [name, server] of Object.entries(servers)) compiled[name] = compileOne(server, values);
   return compiled;
 }
 
@@ -224,7 +234,10 @@ export function readMcpPreflightReason(reason: string): McpPreflightFailure | un
   }
 }
 
-function compileOne(server: z.infer<typeof DeclaredMcpServerSchema>): CompiledMcpServer {
+function compileOne(
+  server: z.infer<typeof DeclaredMcpServerSchema>,
+  values: Readonly<Record<string, Expression>>,
+): CompiledMcpServer {
   const required =
     server.required_tools === undefined ? {} : { requiredTools: [...server.required_tools] };
   const elicitation =
@@ -234,7 +247,7 @@ function compileOne(server: z.infer<typeof DeclaredMcpServerSchema>): CompiledMc
           elicitation: {
             ...(server.elicitation.approvers === undefined
               ? {}
-              : { approvers: [...server.elicitation.approvers] }),
+              : { approvers: expandApproverSource(server.elicitation.approvers, values) }),
             ...(server.elicitation.timeout_seconds === undefined
               ? {}
               : { timeoutSeconds: server.elicitation.timeout_seconds }),

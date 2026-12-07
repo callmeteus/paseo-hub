@@ -103,11 +103,34 @@ mcp_servers:
       timeout_seconds: 900
 ```
 
-`approvers` uses the same entries as `filters.from_users`: a Slack id, a
-username, or `*` for anyone in the conversation. Omitted, only the person whose
-message started the run may answer. A click from anyone else leaves the card
-untouched and answers the person privately (Slack) or with a short reply
-(Telegram).
+`approvers` is a list, or one expression such as `${{ values.operators }}`
+([trigger values](trigger-values.md)). Each entry is a platform id, a username,
+`*` for anyone in the conversation, or `<plugin>:<argument>` (for example
+`example-group:admins`). Text around a values expression is kept, and a list
+value becomes one entry per item:
+`example-group:${{ values.operators }}` with `operators: [admins]` is
+`example-group:admins`.
+
+Omitted, only the person whose message started the run may answer. A click from
+anyone else leaves the card untouched and answers the person privately (Slack)
+or with a short reply (Telegram).
+
+A plugin entry is resolved when the person clicks, for the platform of that
+click (Slack or Telegram). The plugin's `resolve(argument, context)` returns
+the ids allowed on that platform. Installs register plugins with
+`PASEO_HUB_APPROVER_PLUGINS` or `PASEO_HUB_APPROVER_PLUGINS_FILE`:
+
+```json
+{
+  "plugins": [{ "name": "example-group", "module": "/opt/hub/plugins/example-group.js" }]
+}
+```
+
+The module exports `resolve`. A successful answer is reused for 30 seconds.
+An unknown plugin, a thrown error, or an id list that is not an array of
+strings does not accept the click, and the log records the plugin, the
+argument, and the reason. That failure never grants access. A literal id,
+username, or `*` on the same list still can.
 
 `timeout_seconds` defaults to 900 and cannot exceed what the daemon will wait.
 When it passes, the Hub declines, edits the card to say it expired without an
