@@ -136,6 +136,19 @@ export const HubExecutionAgentStreamEventSchema = z.discriminatedUnion("type", [
       type: z.literal("turn_failed"),
       provider: z.string(),
       error: z.string(),
+      code: z.string().optional(),
+      // Set by a daemon that already retried. Absent means this Hub may try once.
+      retryOwned: z.literal(true).optional(),
+      attempts: z.number().int().positive().optional(),
+    })
+    .passthrough(),
+  z
+    .object({
+      type: z.literal("turn_retrying"),
+      provider: z.string(),
+      attempt: z.number().int().positive(),
+      maxAttempts: z.number().int().positive(),
+      delayMs: z.number().int().nonnegative(),
     })
     .passthrough(),
   z

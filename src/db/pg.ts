@@ -625,6 +625,18 @@ class PgDatabase implements Database {
     return rows.rows.map(toTriggerRunRecord);
   }
 
+  async findLatestTriggerRunByConversation(projectId: string, key: string) {
+    const rows = await query<TriggerRunRow>(
+      this.pool,
+      `select * from trigger_runs
+       where project_id = $1 and conversation->>'key' = $2
+       order by created_at desc, configured_trigger_name, id desc
+       limit 1`,
+      [projectId, key],
+    );
+    return rows.rows[0] === undefined ? undefined : toTriggerRunRecord(rows.rows[0]);
+  }
+
   async findWorkflowStepRunById(id: string) {
     const rows = await query<WorkflowStepRunRow>(
       this.pool,
@@ -730,7 +742,11 @@ class PgDatabase implements Database {
           );
           const step = stepRows.rows[0];
           if (step === undefined) throw new Error("workflow step run not found");
-          return { stepRun: toWorkflowStepRunRecord(step), execution: undefined, created: false };
+          return {
+            stepRun: toWorkflowStepRunRecord(step),
+            execution: undefined,
+            created: false,
+          };
         }
         if (hardDeadlinePassed(run.deadline_at, startedAt)) {
           await timeoutWorkflowRunOnClient(client, run, startedAt);
@@ -740,7 +756,11 @@ class PgDatabase implements Database {
           );
           const step = stepRows.rows[0];
           if (step === undefined) throw new Error("workflow step run not found");
-          return { stepRun: toWorkflowStepRunRecord(step), execution: undefined, created: false };
+          return {
+            stepRun: toWorkflowStepRunRecord(step),
+            execution: undefined,
+            created: false,
+          };
         }
         const deadlineAt = earlierDeadline(input.execution.deadlineAt, run.deadline_at);
         const idleDeadlineAt = new Date(
@@ -2285,7 +2305,11 @@ class PgDatabase implements Database {
               executionId,
               JSON.stringify({
                 ...execution.outputDeliveryAttempts,
-                [attemptId]: { ...attempt, status: "failed" as const, completedAt: null },
+                [attemptId]: {
+                  ...attempt,
+                  status: "failed" as const,
+                  completedAt: null,
+                },
               }),
             ],
           );
@@ -2345,7 +2369,11 @@ class PgDatabase implements Database {
             executionId,
             JSON.stringify({
               ...execution.outputDeliveryAttempts,
-              [attemptId]: { ...attempt, status: "failed" as const, completedAt: null },
+              [attemptId]: {
+                ...attempt,
+                status: "failed" as const,
+                completedAt: null,
+              },
             }),
           ],
         );
@@ -4424,7 +4452,10 @@ class PgDatabase implements Database {
     organizationId: string,
     since: Date,
   ): Promise<UnroutedProviderEventCount[]> {
-    const rows = await query<{ provider: ProviderEventReceiptRecord["provider"]; count: number }>(
+    const rows = await query<{
+      provider: ProviderEventReceiptRecord["provider"];
+      count: number;
+    }>(
       this.pool,
       `select receipts.provider, count(*)::int as count
        from provider_event_receipts receipts

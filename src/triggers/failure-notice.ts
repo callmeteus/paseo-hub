@@ -129,6 +129,43 @@ export async function agentFailureNotice(
   return `This org has used its ${denial.limit} free runs for ${month}. Runs reset on ${resetDay}, or upgrade to Pro under Billing: ${billingUrl}`;
 }
 
+const MAX_FAILURE_DETAILS = 1500;
+
+/**
+ * The sentence a person reads, plus the daemon text when the reason is not a catalogued code.
+ *
+ * Catalogued reasons already say what happened. An unrecognized reason, including a
+ * provider sentence, stays out of the sentence and is collapsed by the provider.
+ */
+export async function agentFailureCard(
+  reason: string,
+  organizationId: string,
+  billingUrlForOrganization: (organizationId: string) => Promise<string>,
+  options: { now?: Date; locale?: string | undefined } = {},
+): Promise<{ summary: string; details: string }> {
+  return {
+    summary: await agentFailureNotice(reason, organizationId, billingUrlForOrganization, options),
+    details: failureDetails(reason),
+  };
+}
+
+function failureDetails(reason: string): string {
+  if (isCataloguedFailure(reason)) return "";
+  const trimmed = reason.trim();
+  if (trimmed.length === 0) return "";
+  if (trimmed.length <= MAX_FAILURE_DETAILS) return trimmed;
+  return `${trimmed.slice(0, MAX_FAILURE_DETAILS - 3)}...`;
+}
+
+function isCataloguedFailure(reason: string): boolean {
+  if (readIntegrationRequestFailureReason(reason) !== undefined) return true;
+  if (readMcpPreflightReason(reason) !== undefined) return true;
+  if (reason === "denied_tools_unsupported") return true;
+  if (DENIED_TOOLS_PROVIDER_REASON.test(reason)) return true;
+  if (isExecutionLimitDenial(reason)) return true;
+  return agentFailureMessageKey(reason) !== UNKNOWN_NOTICE;
+}
+
 export async function organizationBillingUrl(
   database: Database,
   publicBaseUrl: string,

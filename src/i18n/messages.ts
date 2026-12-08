@@ -29,6 +29,8 @@ export interface MessageCatalog {
   "failure.idle": (params: MessageParams) => string;
   "failure.machine": (params: MessageParams) => string;
   "failure.unknown": (params: MessageParams) => string;
+  "failure.details.show": (params: MessageParams) => string;
+  "failure.details.hide": (params: MessageParams) => string;
   "failure.mcpUnreachable": (params: MessageParams) => string;
   "failure.mcpMissingTools": (params: MessageParams) => string;
   "failure.mcpUnsetEnv": (params: MessageParams) => string;
@@ -140,7 +142,9 @@ export const en: MessageCatalog = {
     "I stopped after waiting too long without a reply. Mention me again to continue.",
   "failure.machine": () => "I could not start because the machine that runs me is offline.",
   "failure.unknown": () =>
-    "I hit a problem and stopped before finishing. Mention me again to retry.",
+    "I hit a problem and stopped before finishing. Reply in this thread and I'll try again.",
+  "failure.details.show": () => "Technical details",
+  "failure.details.hide": () => "Hide details",
   "failure.mcpUnreachable": (params) =>
     `I could not start: the tool server \`${text(params, "server")}\` did not respond. Nobody needs to repeat the request: tell whoever looks after that server.`,
   "failure.mcpMissingTools": (params) =>
@@ -249,7 +253,9 @@ export const ptBR: MessageCatalog = {
   "failure.machine": () =>
     "Não consegui começar agora porque a máquina que me roda está fora. Avise quem cuida do Hub.",
   "failure.unknown": () =>
-    "Tive um problema e parei antes de terminar. Me marque de novo para tentar outra vez.",
+    "Tive um problema e parei antes de terminar. Responda nesta thread para eu tentar de novo.",
+  "failure.details.show": () => "Detalhe técnico",
+  "failure.details.hide": () => "Ocultar detalhe",
   "failure.mcpUnreachable": (params) =>
     `Não consegui começar: o servidor de ferramentas \`${text(params, "server")}\` não respondeu. Ninguém precisa repetir o pedido: avise quem cuida do servidor.`,
   "failure.mcpMissingTools": (params) =>
@@ -364,6 +370,8 @@ export const MESSAGE_KEYS: readonly MessageKey[] = [
   "failure.idle",
   "failure.machine",
   "failure.unknown",
+  "failure.details.show",
+  "failure.details.hide",
   "failure.mcpUnreachable",
   "failure.mcpMissingTools",
   "failure.mcpUnsetEnv",

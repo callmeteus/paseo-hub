@@ -45,6 +45,7 @@ export interface SlackSocketSourceOptions extends SlackEventIntakeOptions {
   localeFor?: SlackInteractionIntakeOptions["localeFor"];
   settleElicitation?: SlackInteractionIntakeOptions["settleElicitation"];
   revealElicitation?: SlackInteractionIntakeOptions["revealElicitation"];
+  revealFailure?: SlackInteractionIntakeOptions["revealFailure"];
   appToken: string;
   apiUrl?: string;
   random?: () => number;
@@ -317,6 +318,7 @@ export function createSlackSocketSource(options: SlackSocketSourceOptions): Slac
           ...(options.revealElicitation === undefined
             ? {}
             : { revealElicitation: options.revealElicitation }),
+          ...(options.revealFailure === undefined ? {} : { revealFailure: options.revealFailure }),
         })
       ).settlement;
     } catch (error) {

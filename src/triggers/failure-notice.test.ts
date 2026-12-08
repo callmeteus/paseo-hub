@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "vitest";
 import { mcpPreflightReason } from "../mcp/schema.js";
-import { agentFailureNotice, organizationBillingUrl } from "./failure-notice.js";
+import { agentFailureCard, agentFailureNotice, organizationBillingUrl } from "./failure-notice.js";
 import { createMemoryDatabase } from "../db/memory.js";
 
 it("links to the organization's billing route", async () => {
@@ -105,7 +105,7 @@ it("keeps other entitlement denials on the existing error path", async () => {
     await agentFailureNotice(reason, "org-1", async () => {
       throw new Error("should not need a billing URL");
     }),
-    "I hit a problem and stopped before finishing. Mention me again to retry.",
+    "I hit a problem and stopped before finishing. Reply in this thread and I'll try again.",
   );
 });
 
@@ -114,7 +114,7 @@ it("writes the notice in English when the trigger sets no locale", async () => {
     whole_run_timeout: "I ran out of time and stopped. The case is still open in this thread.",
     idle_timeout: "I stopped after waiting too long without a reply. Mention me again to continue.",
     launch_failed: "I could not start because the machine that runs me is offline.",
-    boom: "I hit a problem and stopped before finishing. Mention me again to retry.",
+    boom: "I hit a problem and stopped before finishing. Reply in this thread and I'll try again.",
   };
   for (const [reason, sentence] of Object.entries(expected)) {
     assert.equal(
@@ -170,7 +170,7 @@ it("writes the notice in the trigger locale", async () => {
     idle_timeout: "Fiquei sem resposta por muito tempo e parei. Me marque de novo para continuar.",
     launch_failed:
       "Não consegui começar agora porque a máquina que me roda está fora. Avise quem cuida do Hub.",
-    boom: "Tive um problema e parei antes de terminar. Me marque de novo para tentar outra vez.",
+    boom: "Tive um problema e parei antes de terminar. Responda nesta thread para eu tentar de novo.",
   };
   for (const [reason, sentence] of Object.entries(expected)) {
     assert.equal(
@@ -199,6 +199,21 @@ it("names no person in the product text", async () => {
     );
     assert.equal(notice.includes("Gio"), false, `named a person for ${String(locale)}`);
   }
+});
+
+it("keeps the daemon sentence behind the summary", async () => {
+  const reason =
+    "No model response within 45s on the selected model. OpenCode was still waiting, so the turn was stopped.";
+  const card = await agentFailureCard(reason, "org-1", async () => {
+    throw new Error("should not need a billing URL");
+  });
+  assert.equal(card.details, reason);
+  assert.equal(card.summary.includes(reason), false);
+  assert.equal(card.summary.includes("Reply in this thread"), true);
+  const catalogued = await agentFailureCard("idle_timeout", "org-1", async () => {
+    throw new Error("should not need a billing URL");
+  });
+  assert.equal(catalogued.details, "");
 });
 
 it("never leaks the raw failure reason into the notice", async () => {

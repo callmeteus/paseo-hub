@@ -17,6 +17,7 @@ import {
   type SlackChoice,
 } from "./feedback.js";
 import { slackElicitationAction } from "./elicitation.js";
+import { slackFailureAction, slackFailureBlocks } from "./failure-card.js";
 import {
   SlackEventIntakeValidationError,
   type SlackEventIntakeOptions,
@@ -98,6 +99,18 @@ export interface SlackInteractionIntakeOptions extends SlackEventIntakeOptions {
    * MCP call continue. The click never becomes a trigger run.
    */
   settleElicitation?: (this: void, input: SlackElicitationClickInput) => Promise<void>;
+  /** Opens or closes the technical block on a failure notice. It does not start a run. */
+  revealFailure?: (
+    this: void,
+    input: {
+      teamId: string;
+      channelId: string;
+      messageTs: string;
+      organizationId: string;
+      text: string;
+      blocks: Record<string, unknown>[];
+    },
+  ) => Promise<void>;
   /** Opens or closes the technical block. It does not answer the confirmation. */
   revealElicitation?: (
     this: void,
@@ -206,6 +219,8 @@ export async function intakeSlackInteraction(
     return {};
   }
   if (parsed.data.api_app_id !== options.appId) throw new SlackEventIntakeValidationError();
+  const failureSettlement = failureDetailsSettlement(parsed.data, options);
+  if (failureSettlement !== undefined) return failureSettlement;
   const elicitation = parsed.data.actions
     .map((candidate) => ({ candidate, action: slackElicitationAction(candidate) }))
     .find((item) => item.action !== undefined);
@@ -336,6 +351,30 @@ export function createSlackInteractivitySource(
     },
     async stop() {
       handlers.clear();
+    },
+  };
+}
+
+function failureDetailsSettlement(
+  payload: z.infer<typeof SlackBlockActionsSchema>,
+  options: SlackInteractionIntakeOptions,
+): SlackInteractionIntakeResult | undefined {
+  const failure = payload.actions
+    .map((candidate) => slackFailureAction(candidate))
+    .find((action) => action !== undefined);
+  if (failure === undefined) return undefined;
+  const summary = payload.message.text ?? "";
+  const blocks = slackFailureBlocks({ ...failure, summary });
+  return {
+    settlement: async () => {
+      await options.revealFailure?.({
+        teamId: payload.team.id,
+        channelId: payload.channel.id,
+        messageTs: payload.message.ts,
+        organizationId: failure.organizationId,
+        text: summary,
+        blocks,
+      });
     },
   };
 }
@@ -484,7 +523,12 @@ function reportRejection(
 ): void {
   reportFailure(
     Object.assign(new Error("Slack interaction request rejected"), { code: reason }),
-    { operation: "slack.interactivity.verify", component: "triggers", provider: "slack", status },
+    {
+      operation: "slack.interactivity.verify",
+      component: "triggers",
+      provider: "slack",
+      status,
+    },
     {
       status,
       kind: status === 401 ? "authentication" : "validation",
