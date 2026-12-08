@@ -205,6 +205,19 @@ export function createSlackRegistration(
         })
         .catch(() => undefined);
     },
+    revealFailure: async (input) => {
+      if (botHolder.current?.updateMessage === undefined) return;
+      await botHolder.current
+        .updateMessage({
+          organizationId: input.organizationId,
+          teamId: input.teamId,
+          channelId: input.channelId,
+          messageTs: input.messageTs,
+          text: input.text,
+          blocks: input.blocks,
+        })
+        .catch(() => undefined);
+    },
     settleElicitation: async (input) => {
       const settled = await settleElicitationClick({
         requestId: input.requestId,
@@ -224,7 +237,11 @@ export function createSlackRegistration(
         }).catch((error: unknown) => {
           reportFailure(
             error,
-            { operation: "slack.elicitation.settle", component: "triggers", provider: "slack" },
+            {
+              operation: "slack.elicitation.settle",
+              component: "triggers",
+              provider: "slack",
+            },
             { scrubValues: [] },
           );
         });
@@ -307,6 +324,12 @@ export function createSlackRegistration(
           botUserIdForWorkspace: async (organizationId, teamId) =>
             (await findSlackBindingForOrganization(database, organizationId, teamId))?.botUserId,
           client: bot,
+          ...(database === null
+            ? {}
+            : {
+                findConversationRun: (projectId: string, key: string) =>
+                  database.findLatestTriggerRunByConversation(projectId, key),
+              }),
         }),
     ],
     sources: [events],

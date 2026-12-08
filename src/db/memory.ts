@@ -425,6 +425,16 @@ class MemoryDatabase implements Database {
       .slice(0, limit);
   }
 
+  async findLatestTriggerRunByConversation(projectId: string, key: string) {
+    return [...this.triggerRuns.values()]
+      .filter((run) => run.projectId === projectId && run.conversation?.key === key)
+      .sort(
+        (left, right) =>
+          right.createdAt.getTime() - left.createdAt.getTime() ||
+          left.configuredTriggerName.localeCompare(right.configuredTriggerName),
+      )[0];
+  }
+
   async findWorkflowStepRunById(id: string) {
     return this.workflowStepRuns.get(id);
   }
@@ -884,7 +894,10 @@ class MemoryDatabase implements Database {
         if (deadlineKind === undefined || deadlineKind === "whole_run") continue;
         if (execution !== undefined) {
           const recovery = this.timeoutWorkflowStep(execution.id, deadlineKind, now);
-          recoveries.push({ triggerRunId: run.id, executionIds: [recovery.execution.id] });
+          recoveries.push({
+            triggerRunId: run.id,
+            executionIds: [recovery.execution.id],
+          });
         } else {
           this.workflowStepRuns.set(step.id, {
             ...step,
@@ -1887,7 +1900,10 @@ class MemoryDatabase implements Database {
     if (execution.workflowStepRunId !== null) {
       const step = this.workflowStepRuns.get(execution.workflowStepRunId);
       if (step !== undefined) {
-        this.workflowStepRuns.set(step.id, { ...step, idleDeadlineAt: boundedIdleDeadlineAt });
+        this.workflowStepRuns.set(step.id, {
+          ...step,
+          idleDeadlineAt: boundedIdleDeadlineAt,
+        });
       }
     }
     return updated;
