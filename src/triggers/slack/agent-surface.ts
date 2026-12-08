@@ -4,8 +4,10 @@ import { reportFailure } from "../../failures/index.js";
 import { logger } from "../../logger.js";
 import {
   SlackAgentBlockSchema,
+  SlackAgentOutcomeSchema,
   type SlackAgentAssistantText,
   type SlackAgentBlock,
+  type SlackAgentOutcome,
   type SlackAgentOutputType,
 } from "./agent-block.js";
 import type {
@@ -94,6 +96,7 @@ const FailArgsSchema = z
   })
   .strict();
 const TitleArgsSchema = z.object({ title: z.string().min(1).max(200) }).strict();
+const OutcomeArgsSchema = z.object({ outcome: SlackAgentOutcomeSchema }).strict();
 const PromptItemSchema = z
   .object({
     title: z.string().min(1),
@@ -669,12 +672,31 @@ export const slackPromptsTool: OutputToolDefinition = {
   },
 };
 
+export const slackOutcomeTool: OutputToolDefinition = {
+  name: "slack_outcome",
+  description:
+    "Declares how this run ended. The Hub turns the outcome into the thread reaction, so it is the only way to say the request is done. resolved means the request is answered and the person needs nothing more. pending means the work continues later and nobody else has to act now. needs_human means someone else has to act. failed means the attempt failed. A run that declares nothing counts as pending, and no check mark is added on its own.",
+  inputSchema: {
+    ...objectSchema,
+    properties: {
+      outcome: {
+        type: "string",
+        enum: ["resolved", "pending", "needs_human", "failed"],
+        description:
+          "resolved when the request is answered, pending when it continues later, needs_human when someone else has to act, failed when the attempt failed.",
+      },
+    },
+    required: ["outcome"],
+  },
+};
+
 const TOOLS: Record<SlackAgentOutputType, OutputToolDefinition> = {
   "slack.agent.stage": slackStageTool,
   "slack.agent.tool": slackToolTool,
   "slack.agent.say": slackSayTool,
   "slack.agent.finish": slackFinishTool,
   "slack.agent.fail": slackFailTool,
+  "slack.agent.outcome": slackOutcomeTool,
   "slack.agent.title": slackTitleTool,
   "slack.agent.prompts": slackPromptsTool,
 };
@@ -704,11 +726,13 @@ export function slackAgentOutputAvailable(outputContext: unknown): boolean {
  *
  * @param client - Workspace bot
  * @param type - Which surface tool this call is
+ * @param options - Where the declared outcome is kept until the execution closes
  * @returns The executor registered for that output
  */
 export function createSlackAgentExecutor(
   client: SlackBotClient,
   type: SlackAgentOutputType,
+  options: { recordOutcome: (executionId: string, outcome: SlackAgentOutcome) => Promise<void> },
 ): OutputExecutor {
   return async function executeSlackAgent(input) {
     const context = ToolContextSchema.parse(input.outputContext);
@@ -720,6 +744,14 @@ export function createSlackAgentExecutor(
       authorId: readAuthorId(input.triggerContext),
       block: context.slackAgent,
     };
+    // The outcome is the one tool that works without the agent session: it records
+    // what the run did, and the closing reaction reads it, so a card that fell back
+    // to the legacy status still ends with the right reaction.
+    if (type === "slack.agent.outcome") {
+      const args = OutcomeArgsSchema.parse(input.args);
+      await options.recordOutcome(input.agentExecutionId, args.outcome);
+      return;
+    }
     const book = assertRunnable(target);
     const api = requireApi(client);
     if (type === "slack.agent.stage") {

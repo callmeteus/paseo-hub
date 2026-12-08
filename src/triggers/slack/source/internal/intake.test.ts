@@ -36,10 +36,9 @@ describe("Slack event intake", () => {
       setSuggestedPrompts: () => Promise.resolve({ ok: true }),
     };
     bindSlackAgentClient(client);
-    await createSlackAgentExecutor(
-      client,
-      "slack.agent.say",
-    )({
+    await createSlackAgentExecutor(client, "slack.agent.say", {
+      recordOutcome: () => Promise.resolve(),
+    })({
       agentExecutionId: "exec-1",
       toolType: "slack.agent.say",
       args: { text: "Working." },

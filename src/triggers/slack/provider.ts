@@ -11,6 +11,7 @@ import {
   type ExternalTrigger,
   type TriggerProvider,
   type TriggerProviderMatch,
+  type TriggerProviderReactionState,
   type TriggerProviderResult,
 } from "../index.js";
 import { openingSlackAgentBlock, type SlackAgentBlock } from "./agent-block.js";
@@ -33,6 +34,8 @@ import {
   readSlackInvocationParserMessage,
   readSlackPromptBody,
 } from "./match.js";
+import { closingOutcome } from "./outcome.js";
+import { DONE_REACTION_NAMES, isDuplicateReaction, isMissingReaction } from "./react.js";
 import { defaultInputs, matchesInputFilters, parseInvocation } from "../invocation.js";
 
 const ReplyGuardContextSchema = z.object({
@@ -499,7 +502,7 @@ export function createSlackTriggerProvider(options: {
     },
     async onAgentExecutionStarted(context, outputContext) {
       try {
-        await applyLifecycleReactions(options.client, context, outputContext, "start");
+        await applyLifecycleReactions(options.client, context, outputContext, "start", undefined);
       } catch (error) {
         reportFailure(
           error,
@@ -525,12 +528,18 @@ export function createSlackTriggerProvider(options: {
         );
       }
     },
-    async onAgentExecutionCompleted(context, outputContext) {
-      await applyBoundaryReactions(options.client, context, outputContext, "finish");
+    async onAgentExecutionCompleted(context, outputContext, _result, reactionState) {
+      await applyBoundaryReactions(options.client, context, outputContext, "finish", reactionState);
       await finishSlackAgentLifecycle(options.client, context, outputContext, "success");
     },
-    async onAgentExecutionFailed(context, outputContext, reason) {
-      await applyBoundaryReactions(options.client, context, outputContext, "failure");
+    async onAgentExecutionFailed(context, outputContext, reason, reactionState) {
+      await applyBoundaryReactions(
+        options.client,
+        context,
+        outputContext,
+        "failure",
+        reactionState,
+      );
       await finishSlackAgentLifecycle(options.client, context, outputContext, "failure");
       if (
         reason === "stopped_by_user" ||
@@ -581,7 +590,13 @@ export function createSlackTriggerProvider(options: {
       };
     },
     async onMachineTerminated(context, reason, reactionState) {
-      await applyBoundaryReactions(options.client, context, context.target, "failure");
+      await applyBoundaryReactions(
+        options.client,
+        context,
+        context.target,
+        "failure",
+        reactionState,
+      );
       await finishSlackAgentLifecycle(options.client, context, context.target, "failure");
       if (reason === "launch_failed" || reason === "daemon_disconnected") {
         await failWithNotice(
@@ -812,38 +827,102 @@ function slackAgentTarget(
  */
 /**
  * Applies the reactions a trigger configured for the execution boundaries.
- * The Hub does this itself so the model cannot forget it.
+ * The Hub does this itself so the model cannot forget it. The closing reaction follows
+ * the outcome the run declared, never the simple fact that the execution ended.
  *
  * @param client - Workspace bot
  * @param context - Trigger context with the arrival that opened the thread
  * @param outputContext - Output context carrying the configured block
  * @param phase - Which boundary is closing
+ * @param reactionState - State the execution carried, with the outcome it declared
  */
 async function applyLifecycleReactions(
   client: SlackBotClient,
   context: SlackTriggerContext,
   outputContext: SlackOutputContext | undefined,
   phase: "start" | "finish" | "failure",
+  reactionState: TriggerProviderReactionState | undefined,
 ): Promise<void> {
   const block = outputContext?.slackAgent ?? context.target.slackAgent;
   const reactions = block?.lifecycle_reactions;
-  let name: string | undefined;
-  if (phase === "start") name = reactions?.on_start;
-  else if (phase === "finish") name = reactions?.on_finish;
-  else name = reactions?.on_failure;
-  if (name === undefined) return;
+  if (reactions === undefined) return;
   const message = context.event.slack.trigger_message;
   const timestamps = new Set([message.ts]);
   const threadTs = message.thread?.ts;
   if (threadTs !== undefined && threadTs !== message.ts) timestamps.add(threadTs);
+  const base = {
+    organizationId: context.target.organizationId,
+    teamId: context.target.teamId,
+    channelId: message.channel.id,
+  };
+  if (phase === "start") {
+    if (reactions.on_start === undefined) return;
+    for (const messageTs of timestamps) {
+      await addReactionOnce(client, { ...base, messageTs, name: reactions.on_start });
+    }
+    return;
+  }
+  const outcomes = reactions.on_outcome;
+  if (outcomes === undefined) return;
+  const name = outcomes[closingOutcome(phase, reactionState)];
+  // The working mark is the one the react tool and this block share. `eyes` is the
+  // default it leaves behind, so it always goes away when the run closes.
+  const workingMarks = new Set(["eyes"]);
+  if (reactions.on_start !== undefined) workingMarks.add(reactions.on_start);
   for (const messageTs of timestamps) {
-    await client.addReaction({
-      organizationId: context.target.organizationId,
-      teamId: context.target.teamId,
-      channelId: message.channel.id,
-      messageTs,
-      name,
-    });
+    // The run is not working on this message any more, whatever the closing outcome is.
+    for (const mark of workingMarks) {
+      await removeReactionIfPresent(client, { ...base, messageTs, name: mark });
+    }
+    // A check mark left by an earlier run, or added by a model that ended a turn it did
+    // not finish, cannot outlive an unresolved outcome.
+    if (name === undefined || !DONE_REACTION_NAMES.has(name)) {
+      for (const done of DONE_REACTION_NAMES) {
+        await removeReactionIfPresent(client, { ...base, messageTs, name: done });
+      }
+    }
+    if (name !== undefined) {
+      await addReactionOnce(client, { ...base, messageTs, name });
+    }
+  }
+}
+
+/**
+ * Adds one reaction, ignoring the case where it is already there.
+ *
+ * Two boundaries can cover the same message, and a model may have reacted on its own
+ * before the Hub did.
+ *
+ * @param client - Workspace bot
+ * @param input - Reaction to add
+ * @returns Nothing.
+ */
+async function addReactionOnce(
+  client: SlackBotClient,
+  input: Parameters<SlackBotClient["addReaction"]>[0],
+): Promise<void> {
+  try {
+    await client.addReaction(input);
+  } catch (error) {
+    if (!isDuplicateReaction(error)) throw error;
+  }
+}
+
+/**
+ * Removes one reaction, ignoring the case where it was never added.
+ *
+ * @param client - Workspace bot
+ * @param input - Reaction to remove
+ * @returns Nothing.
+ */
+async function removeReactionIfPresent(
+  client: SlackBotClient,
+  input: Parameters<SlackBotClient["removeReaction"]>[0],
+): Promise<void> {
+  try {
+    await client.removeReaction(input);
+  } catch (error) {
+    if (!isMissingReaction(error)) throw error;
   }
 }
 
@@ -852,9 +931,10 @@ async function applyBoundaryReactions(
   context: SlackTriggerContext,
   outputContext: SlackOutputContext | undefined,
   phase: "finish" | "failure",
+  reactionState: TriggerProviderReactionState | undefined,
 ): Promise<void> {
   try {
-    await applyLifecycleReactions(client, context, outputContext, phase);
+    await applyLifecycleReactions(client, context, outputContext, phase, reactionState);
   } catch (error) {
     reportFailure(
       error,

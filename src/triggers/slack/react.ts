@@ -25,7 +25,11 @@ const SlackReactArgsSchema = z
  * Reaction names that mean the work on this message is finished.
  * Adding one of them takes the eyes off, which is the "still working" mark.
  */
-const DONE_REACTION_NAMES = new Set(["white_check_mark", "heavy_check_mark", "check"]);
+export const DONE_REACTION_NAMES: ReadonlySet<string> = new Set([
+  "white_check_mark",
+  "heavy_check_mark",
+  "check",
+]);
 
 const SlackReactOutputContextSchema = z.object({
   organizationId: z.string().min(1),
@@ -135,10 +139,20 @@ interface SlackReactionInput {
  * True when Slack says this user has no such reaction on the message.
  *
  * @param error - Failure from `reactions.remove`
- * @returns Whether the eyes were already gone
+ * @returns Whether the reaction was already gone
  */
-function isMissingReaction(error: unknown): boolean {
+export function isMissingReaction(error: unknown): boolean {
   return error instanceof Error && error.message.includes("no_reaction");
+}
+
+/**
+ * True when Slack says this user already reacted with that name.
+ *
+ * @param error - Failure from `reactions.add`
+ * @returns Whether the reaction was already there
+ */
+export function isDuplicateReaction(error: unknown): boolean {
+  return error instanceof Error && error.message.includes("already_reacted");
 }
 
 /**

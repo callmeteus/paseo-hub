@@ -20,6 +20,18 @@ export const SlackAgentAssistantTextSchema = z.enum(["none", "final", "all"]);
 export type SlackAgentAssistantText = z.infer<typeof SlackAgentAssistantTextSchema>;
 
 /**
+ * How a run ended, as the agent declares it through `slack_outcome`.
+ *
+ * `resolved` means the request is answered and nobody has to act. `pending` means the
+ * work continues later. `needs_human` means someone else has to act. `failed` means the
+ * attempt failed. The names are the Hub's own vocabulary: the reaction each one gets is
+ * trigger data, chosen with `lifecycle_reactions.on_outcome`.
+ */
+export const SlackAgentOutcomeSchema = z.enum(["resolved", "pending", "needs_human", "failed"]);
+
+export type SlackAgentOutcome = z.infer<typeof SlackAgentOutcomeSchema>;
+
+/**
  * The opt-in block on one agent reaction.
  *
  * Absent means the run keeps the legacy assistant status. `feedback: true` lets the
@@ -43,12 +55,16 @@ export const SlackAgentBlockSchema = z
     /**
      * Reactions the Hub applies itself at execution boundaries. The agent never
      * has to remember them; the names are data chosen by the trigger author.
+     *
+     * The closing reaction comes from the outcome the agent declared, so a run that
+     * ended without resolving never gets the check mark. A run that declared nothing
+     * counts as `pending`, and a failed execution always counts as `failed`.
      */
     lifecycle_reactions: z
       .object({
         on_start: z.string().min(1).optional(),
-        on_finish: z.string().min(1).optional(),
-        on_failure: z.string().min(1).optional(),
+        /** One reaction per declared outcome. Omitted outcomes get no reaction. */
+        on_outcome: z.partialRecord(SlackAgentOutcomeSchema, z.string().min(1)).optional(),
       })
       .strict()
       .optional(),
@@ -73,6 +89,7 @@ export const SLACK_AGENT_OUTPUT_TYPES = [
   "slack.agent.say",
   "slack.agent.finish",
   "slack.agent.fail",
+  "slack.agent.outcome",
   "slack.agent.title",
   "slack.agent.prompts",
 ] as const;
@@ -98,6 +115,11 @@ export interface SlackAgentDraft {
   feedback: boolean;
   /** Empty leaves `assistant_text` out, so the surface keeps mirroring every message. */
   assistantText: SlackAgentAssistantText | "";
+  /**
+   * Boundary reactions. The form has no field for them yet, so the draft carries the
+   * block through untouched instead of dropping what the YAML declared.
+   */
+  lifecycleReactions?: SlackAgentBlock["lifecycle_reactions"];
 }
 
 /**
@@ -157,6 +179,9 @@ export function projectSlackAgentDraft(block: SlackAgentBlock | undefined): Slac
     })),
     feedback: block.feedback === true,
     assistantText: block.assistant_text ?? "",
+    ...(block.lifecycle_reactions === undefined
+      ? {}
+      : { lifecycleReactions: block.lifecycle_reactions }),
   };
 }
 
@@ -196,6 +221,9 @@ export function slackAgentBlockFromDraft(
         }),
     ...(draft.feedback ? { feedback: true as const } : {}),
     ...(draft.assistantText === "" ? {} : { assistant_text: draft.assistantText }),
+    ...(draft.lifecycleReactions === undefined
+      ? {}
+      : { lifecycle_reactions: draft.lifecycleReactions }),
   };
 }
 

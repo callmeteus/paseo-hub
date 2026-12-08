@@ -12,7 +12,12 @@ import {
 import { resetSlackAgentSurfaceForTests } from "./agent-surface.js";
 import { normalizeSlackEvent } from "./events.js";
 import { slackChoiceArrival } from "./feedback.js";
-import { createSlackTriggerProvider } from "./provider.js";
+import {
+  createSlackTriggerProvider,
+  type SlackOutputContext,
+  type SlackTriggerContext,
+} from "./provider.js";
+import type { SlackAgentOutcome } from "./agent-block.js";
 import { mcpPreflightReason } from "../../mcp/schema.js";
 import { isAcceptedTriggerProviderMatch } from "../index.js";
 
@@ -1341,92 +1346,133 @@ describe("Slack Phase 1 trigger provider", () => {
     assert.equal(match.conversation?.key, '["slack","T1","C1","1795611989.216289"]');
   });
 
-  it("applies configured lifecycle reactions on start and completion", async () => {
-    const base = configuration();
-    const step: Record<string, unknown> = base.triggers[0]!.steps[0]!;
-    step["slack_agent"] = {
-      display: "timeline",
-      lifecycle_reactions: { on_start: "eyes", on_finish: "white_check_mark" },
-    };
-    const database = createMemoryDatabase();
-    const { project, revision, store } = await createActiveProjectConfiguration(database, base, {
-      organizationId: "org-1",
+  it("applies the start reaction and the reaction of the outcome the run declared", async () => {
+    const provider = await providerWithReactions({
+      on_start: "eyes",
+      on_outcome: { resolved: "white_check_mark", pending: "hourglass_flowing_sand" },
     });
-    const client = new RecordingSlackClient();
-    const provider = createSlackTriggerProvider({
-      configurationStoreForProject: () => store,
-      botUserIdForWorkspace: () => Promise.resolve("UBOT"),
-      client,
-    });
-    const result = await provider.match(external(project.id, revision.id));
-    const match = result[0];
-    if (!isAcceptedTriggerProviderMatch(match)) throw new Error("expected accepted match");
+    await provider.provider.onAgentExecutionStarted?.(
+      provider.triggerContext,
+      provider.outputContext,
+    );
+    await provider.provider.onAgentExecutionCompleted?.(
+      provider.triggerContext,
+      provider.outputContext,
+      { status: "succeeded" },
+      outcomeState("resolved"),
+    );
 
-    await provider.onAgentExecutionStarted?.(match.triggerContext, match.outputContext);
-    await provider.onAgentExecutionCompleted?.(match.triggerContext, match.outputContext, {
-      status: "succeeded",
-    });
-
-    assert.deepEqual(client.reactions, ["org-1:T1:add:eyes", "org-1:T1:add:white_check_mark"]);
+    assert.deepEqual(provider.client.reactions, [
+      "org-1:T1:add:eyes",
+      // The run is done, so the working mark goes away before the check mark lands.
+      "org-1:T1:remove:eyes",
+      "org-1:T1:add:white_check_mark",
+    ]);
   });
 
-  it("does not apply on_finish when the execution fails", async () => {
-    const base = configuration();
-    const step: Record<string, unknown> = base.triggers[0]!.steps[0]!;
-    step["slack_agent"] = {
-      display: "timeline",
-      lifecycle_reactions: { on_finish: "white_check_mark" },
-    };
-    const database = createMemoryDatabase();
-    const { project, revision, store } = await createActiveProjectConfiguration(database, base, {
-      organizationId: "org-1",
+  it("never applies the check mark when the run declared nothing", async () => {
+    const provider = await providerWithReactions({
+      on_start: "eyes",
+      on_outcome: { resolved: "white_check_mark", pending: "hourglass_flowing_sand" },
     });
-    const client = new RecordingSlackClient();
-    const provider = createSlackTriggerProvider({
-      configurationStoreForProject: () => store,
-      botUserIdForWorkspace: () => Promise.resolve("UBOT"),
-      client,
-      billingUrlForOrganization: async () => "https://hub.test/billing",
-    });
-    const result = await provider.match(external(project.id, revision.id));
-    const match = result[0];
-    if (!isAcceptedTriggerProviderMatch(match)) throw new Error("expected accepted match");
+    await provider.provider.onAgentExecutionStarted?.(
+      provider.triggerContext,
+      provider.outputContext,
+    );
+    await provider.provider.onAgentExecutionCompleted?.(
+      provider.triggerContext,
+      provider.outputContext,
+      { status: "succeeded" },
+    );
 
-    await provider.onAgentExecutionFailed?.(match.triggerContext, match.outputContext, "boom");
-
-    assert.deepEqual(client.reactions, []);
+    assert.deepEqual(provider.client.reactions, [
+      "org-1:T1:add:eyes",
+      "org-1:T1:remove:eyes",
+      // A check mark the model left behind cannot survive an unfinished run.
+      "org-1:T1:remove:white_check_mark",
+      "org-1:T1:remove:heavy_check_mark",
+      "org-1:T1:remove:check",
+      "org-1:T1:add:hourglass_flowing_sand",
+    ]);
   });
 
-  it("applies on_failure only when the execution fails", async () => {
-    const base = configuration();
-    const step: Record<string, unknown> = base.triggers[0]!.steps[0]!;
-    step["slack_agent"] = {
-      display: "timeline",
-      lifecycle_reactions: { on_finish: "eyes", on_failure: "warning" },
-    };
-    const database = createMemoryDatabase();
-    const { project, revision, store } = await createActiveProjectConfiguration(database, base, {
-      organizationId: "org-1",
+  it("keeps a declared pending run pending even when the execution succeeded", async () => {
+    const provider = await providerWithReactions({
+      on_outcome: { resolved: "white_check_mark", pending: "hourglass_flowing_sand" },
     });
-    const client = new RecordingSlackClient();
-    const provider = createSlackTriggerProvider({
-      configurationStoreForProject: () => store,
-      botUserIdForWorkspace: () => Promise.resolve("UBOT"),
-      client,
-      billingUrlForOrganization: async () => "https://hub.test/billing",
-    });
-    const result = await provider.match(external(project.id, revision.id));
-    const match = result[0];
-    if (!isAcceptedTriggerProviderMatch(match)) throw new Error("expected accepted match");
+    await provider.provider.onAgentExecutionCompleted?.(
+      provider.triggerContext,
+      provider.outputContext,
+      { status: "succeeded" },
+      outcomeState("pending"),
+    );
 
-    await provider.onAgentExecutionCompleted?.(match.triggerContext, match.outputContext, {
-      status: "succeeded",
-    });
-    assert.deepEqual(client.reactions, ["org-1:T1:add:eyes"]);
+    assert.deepEqual(provider.client.reactions, [
+      "org-1:T1:remove:eyes",
+      "org-1:T1:remove:white_check_mark",
+      "org-1:T1:remove:heavy_check_mark",
+      "org-1:T1:remove:check",
+      "org-1:T1:add:hourglass_flowing_sand",
+    ]);
+  });
 
-    client.reactions.length = 0;
-    await provider.onAgentExecutionFailed?.(match.triggerContext, match.outputContext, "boom");
-    assert.deepEqual(client.reactions, ["org-1:T1:add:warning"]);
+  it("applies the needs_human reaction of a run that needs someone else", async () => {
+    const provider = await providerWithReactions({
+      on_outcome: { resolved: "white_check_mark", needs_human: "warning" },
+    });
+    await provider.provider.onAgentExecutionCompleted?.(
+      provider.triggerContext,
+      provider.outputContext,
+      { status: "succeeded" },
+      outcomeState("needs_human"),
+    );
+
+    assert.deepEqual(provider.client.reactions, [
+      "org-1:T1:remove:eyes",
+      "org-1:T1:remove:white_check_mark",
+      "org-1:T1:remove:heavy_check_mark",
+      "org-1:T1:remove:check",
+      "org-1:T1:add:warning",
+    ]);
+  });
+
+  it("never applies the check mark when the execution failed after declaring resolved", async () => {
+    const provider = await providerWithReactions({
+      on_start: "eyes",
+      on_outcome: { resolved: "white_check_mark", failed: "x" },
+    });
+    provider.client.reactions.length = 0;
+    await provider.provider.onAgentExecutionFailed?.(
+      provider.triggerContext,
+      provider.outputContext,
+      "turn_failed",
+      outcomeState("resolved"),
+    );
+
+    assert.deepEqual(provider.client.reactions, [
+      "org-1:T1:remove:eyes",
+      "org-1:T1:remove:white_check_mark",
+      "org-1:T1:remove:heavy_check_mark",
+      "org-1:T1:remove:check",
+      "org-1:T1:add:x",
+    ]);
+  });
+
+  it("applies nothing when the trigger did not configure outcome reactions", async () => {
+    const provider = await providerWithReactions({});
+    await provider.provider.onAgentExecutionStarted?.(
+      provider.triggerContext,
+      provider.outputContext,
+    );
+    provider.client.reactions.length = 0;
+    await provider.provider.onAgentExecutionCompleted?.(
+      provider.triggerContext,
+      provider.outputContext,
+      { status: "succeeded" },
+      outcomeState("resolved"),
+    );
+
+    assert.deepEqual(provider.client.reactions, []);
   });
 
   it("matches a newer thread message against the configured reply guard", async () => {
@@ -1594,6 +1640,54 @@ function inputMarkerConfiguration() {
       },
     ],
   };
+}
+
+/**
+ * Provider whose trigger carries the given boundary reactions, already matched against
+ * a mention so the lifecycle hooks can be called directly.
+ *
+ * @param reactions - The `lifecycle_reactions` block under test
+ * @returns Provider, client and the contexts one execution passes around
+ */
+async function providerWithReactions(reactions: Record<string, unknown>): Promise<{
+  provider: ReturnType<typeof createSlackTriggerProvider>;
+  client: RecordingSlackClient;
+  triggerContext: SlackTriggerContext;
+  outputContext: SlackOutputContext;
+}> {
+  const base = configuration();
+  const step: Record<string, unknown> = base.triggers[0]!.steps[0]!;
+  step["slack_agent"] = { display: "timeline", lifecycle_reactions: reactions };
+  const database = createMemoryDatabase();
+  const { project, revision, store } = await createActiveProjectConfiguration(database, base, {
+    organizationId: "org-1",
+  });
+  const client = new RecordingSlackClient();
+  const provider = createSlackTriggerProvider({
+    configurationStoreForProject: () => store,
+    botUserIdForWorkspace: () => Promise.resolve("UBOT"),
+    client,
+    billingUrlForOrganization: async () => "https://hub.test/billing",
+  });
+  const result = await provider.match(external(project.id, revision.id));
+  const match = result[0];
+  if (!isAcceptedTriggerProviderMatch(match)) throw new Error("expected accepted match");
+  return {
+    provider,
+    client,
+    triggerContext: match.triggerContext,
+    outputContext: match.outputContext,
+  };
+}
+
+/**
+ * Reaction state an execution carries after `slack_outcome` ran.
+ *
+ * @param outcome - Outcome the run declared
+ * @returns The state the closing reaction reads
+ */
+function outcomeState(outcome: SlackAgentOutcome): Record<string, string> {
+  return { outcome };
 }
 
 function external(

@@ -29,6 +29,7 @@ import { createSlackTriggerProvider } from "../../triggers/slack/provider.js";
 import { organizationBillingUrl } from "../../triggers/failure-notice.js";
 import { createSlackAttachmentResolver } from "../../triggers/slack/attachments.js";
 import { createSlackReactExecutor, reactOutputTool } from "../../triggers/slack/react.js";
+import { outcomeReactionState } from "../../triggers/slack/outcome.js";
 import {
   noticeSlackElicitation,
   settleSlackElicitationCard,
@@ -334,7 +335,16 @@ export function createSlackRegistration(
         type,
         tool: slackAgentTool(type),
         available: slackAgentOutputAvailable,
-        execute: createSlackAgentExecutor(bot, type),
+        execute: createSlackAgentExecutor(bot, type, {
+          // The closing reaction reads this from the execution, so one write here is
+          // all the outcome needs until the boundary hook runs.
+          recordOutcome: async (executionId, outcome) => {
+            await database.setAgentExecutionReactionState(
+              executionId,
+              outcomeReactionState(outcome),
+            );
+          },
+        }),
       })),
     ],
     requests: slackRequests(events),
