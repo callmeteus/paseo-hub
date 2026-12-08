@@ -62,6 +62,7 @@ describe("Slack registration", () => {
         "slack.agent.say",
         "slack.agent.finish",
         "slack.agent.fail",
+        "slack.agent.outcome",
         "slack.agent.title",
         "slack.agent.prompts",
       ],

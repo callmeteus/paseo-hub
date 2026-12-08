@@ -644,6 +644,7 @@ it("grants the Slack agent tools only on the step that opted in", () => {
       "slack.agent.say",
       "slack.agent.finish",
       "slack.agent.fail",
+      "slack.agent.outcome",
       "slack.agent.title",
       "slack.agent.prompts",
     ],

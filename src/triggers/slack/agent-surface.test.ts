@@ -15,7 +15,7 @@ import {
   slackAgentOutputAvailable,
   type SlackAgentRunTarget,
 } from "./agent-surface.js";
-import { outputContextForSlackAgentStep } from "./agent-block.js";
+import { outputContextForSlackAgentStep, type SlackAgentOutcome } from "./agent-block.js";
 import type { SlackApiResult, SlackBotClient } from "./client.js";
 
 const MINUTE = 60 * 1000;
@@ -208,6 +208,34 @@ describe("Slack agent surface", () => {
     );
     await finishSlackAgentRun(client, target, "success");
     await assert.rejects(() => finishSlackAgentRun(client, target, "failure"));
+  });
+
+  it("records the declared outcome even when the card fell back to the plain status", async () => {
+    const { client } = surfaceClient({ statusError: "missing_scope" });
+    const block = { display: "plan" as const };
+    assert.equal(await beginSlackAgentRun(client, runTarget(block)), "fallback");
+    const recorded: Array<{ executionId: string; outcome: string }> = [];
+    await runTool(
+      client,
+      "slack.agent.outcome",
+      { outcome: "pending" },
+      context(block),
+      (executionId, outcome) => {
+        recorded.push({ executionId, outcome });
+        return Promise.resolve();
+      },
+    );
+
+    assert.deepEqual(recorded, [{ executionId: "exec-1", outcome: "pending" }]);
+  });
+
+  it("refuses an outcome outside the four the contract allows", async () => {
+    const { client } = surfaceClient();
+    await assert.rejects(
+      () =>
+        runTool(client, "slack.agent.outcome", { outcome: "quase" }, context({ display: "plan" })),
+      /invalid|outcome/iu,
+    );
   });
 
   it("puts the agent's choices on the card only when the agent sends them", async () => {
@@ -591,17 +619,17 @@ async function runTool(
     | "slack.agent.say"
     | "slack.agent.finish"
     | "slack.agent.fail"
+    | "slack.agent.outcome"
     | "slack.agent.title"
     | "slack.agent.prompts",
   args: Record<string, unknown>,
   launch: Pick<OutputExecutionInput, "outputContext" | "triggerContext"> = context({
     display: "plan",
   }),
+  recordOutcome: (executionId: string, outcome: SlackAgentOutcome) => Promise<void> = () =>
+    Promise.resolve(),
 ): Promise<void> {
-  await createSlackAgentExecutor(
-    client,
-    type,
-  )({
+  await createSlackAgentExecutor(client, type, { recordOutcome })({
     agentExecutionId: "exec-1",
     toolType: type,
     args,
