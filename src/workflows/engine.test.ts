@@ -26,6 +26,7 @@ import type {
 import type { AcceptedTriggerProviderMatch } from "../triggers/index.js";
 import type { LaunchMachineIntent } from "../dispatcher/launch-machine-intent.js";
 import { parseInvocation } from "../triggers/invocation.js";
+import { slackAgentOutputAvailable } from "../triggers/slack/agent-surface.js";
 import { UNLIMITED_TEMPLATE } from "../entitlements/catalog.js";
 import { EntitlementsService } from "../entitlements/service.js";
 import { createDurableWorkflowHandler } from "./engine.js";
@@ -119,6 +120,79 @@ describe("durable multi-step workflow engine", () => {
       }
     },
   );
+
+  it("stores the step's own output context on the execution", async () => {
+    // Only an unconditional step opens the Slack session, so a surface step behind a
+    // condition is absent from the run. Its block only exists on the step, and the
+    // execution is what the capability server reads when the agent calls a surface
+    // tool. Storing the run context instead offered the tools and then answered
+    // "Tool slack_stage not found".
+    const fixture = await workflowFixture({
+      compiledConfiguration: surfaceBehindConditionConfiguration(),
+    });
+    const baseProvider = providerMatch(fixture.configuration, fixture.revisionId);
+    const provider = {
+      ...baseProvider,
+      name: "slack",
+      async match(event) {
+        const [match] = await baseProvider.match(event);
+        assert.ok(match);
+        return [
+          {
+            ...match,
+            triggerContext: { provider: "slack" },
+            outputContext: {
+              provider: "slack",
+              organizationId: "org-1",
+              teamId: "team-1",
+              channelId: "channel-1",
+              threadTs: "1700000000.000100",
+              messageTs: "1700000000.000100",
+            },
+          },
+        ];
+      },
+    } satisfies import("../triggers/index.js").TriggerProvider;
+    const { handler, engine } = createDurableWorkflowHandler({
+      database: fixture.database,
+      entitlements: fixture.entitlements,
+      providers: [provider],
+      dispatchLaunchMachineIntent: async (intent) => {
+        const execution = await fixture.database.findAgentExecutionByWorkflowStepRunId(
+          intent.workflowStepRunId!,
+        );
+        assert.ok(execution);
+        return { execution };
+      },
+    });
+
+    await handler(fixture.trigger("go"));
+    await engine.processAvailable();
+    const run = (
+      await fixture.database.findTriggerRunsByProviderEventReceiptId(fixture.providerEventReceiptId)
+    )[0]!;
+    const [intake] = await fixture.database.listWorkflowStepRunsForTriggerRun(run.id);
+    assert.ok(intake);
+    const intakeExecution = await fixture.database.findAgentExecutionByWorkflowStepRunId(intake.id);
+    assert.ok(intakeExecution);
+    await fixture.database.completeWorkflowAgentExecution({
+      executionId: intakeExecution.id,
+      executionStatus: "succeeded",
+      stepStatus: "succeeded",
+      result: { status: "succeeded" },
+      stepOutput: { kind: "go" },
+      completedByAgent: true,
+    });
+    await engine.processAvailable();
+
+    const steps = await fixture.database.listWorkflowStepRunsForTriggerRun(run.id);
+    const surface = steps.find((step) => step.stepId === "surface");
+    assert.ok(surface);
+    const execution = await fixture.database.findAgentExecutionByWorkflowStepRunId(surface.id);
+    assert.ok(execution);
+    assert.deepEqual(execution.outputContext, execution.launchIntent?.outputContext);
+    assert.equal(slackAgentOutputAvailable(execution.outputContext), true);
+  });
 
   it("materializes ambient context only for the step that authors paseo.context", async () => {
     const fixture = await workflowFixture({ rawConfiguration: contextOptInConfiguration() });
@@ -2453,6 +2527,61 @@ function deadlineConfiguration(options: { idleTimeout?: string } = {}): Record<s
       },
     ],
   };
+}
+
+function surfaceBehindConditionConfiguration(): CompiledHubConfig {
+  const compiled = compileTriggerDocument(
+    [
+      "name: conditional-surface",
+      '"on":',
+      "  slack.message:",
+      "    connection: slack-1",
+      "    filters:",
+      "      from_users:",
+      '        - "*"',
+      "run:",
+      "  target:",
+      "    daemon: runner",
+      "    cwd: /workspace",
+      "  reactions:",
+      "    - id: intake",
+      "      agent:",
+      "        provider: codex",
+      "      continuation:",
+      "        mode: new",
+      "      max_runtime: 10m",
+      "      idle_timeout: 1m",
+      "      output:",
+      "        schema:",
+      "          type: object",
+      "          additionalProperties: false",
+      "          required: [kind]",
+      "          properties:",
+      "            kind:",
+      "              type: string",
+      "      prompt: |",
+      "        intake",
+      "    - id: route",
+      "      if:",
+      "        condition: ${{ steps.intake.outputs.kind == 'go' }}",
+      "        then:",
+      "          - id: surface",
+      "            agent:",
+      "              provider: codex",
+      "            continuation:",
+      "              mode: conversation",
+      "            max_runtime: 10m",
+      "            idle_timeout: 1m",
+      "            slack_agent:",
+      "              display: timeline",
+      "              session_title: Deploy",
+      "              assistant_text: none",
+      "            prompt: |",
+      "              surface",
+      "",
+    ].join("\n"),
+  );
+  return { environments: [compiled.environment], triggers: compiled.events };
 }
 
 function contextOptInConfiguration(): Record<string, unknown> {

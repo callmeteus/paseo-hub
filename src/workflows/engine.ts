@@ -431,7 +431,13 @@ export class DurableWorkflowEngine {
         machineId: null,
         daemonId: null,
         triggerContext: run.triggerContext,
-        outputContext: run.outputContext,
+        // The step's own context, not the run's. A step behind a condition is absent
+        // from the run, so the run cannot carry its `slack_agent` block; the launch
+        // intent already has it (`outputContextForSlackAgentStep`). Storing the run
+        // context here made the surface tools be offered to the session and then
+        // answer "Tool slack_stage not found" on every call, because the capability
+        // server materializes outputs from this record.
+        outputContext: intent.outputContext,
         configurationRevisionId: run.configurationRevisionId,
         deadlineAt,
         idleDeadlineAt,
