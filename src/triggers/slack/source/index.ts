@@ -27,6 +27,7 @@ export interface CreateSlackEventSourceOptions {
   localeFor?: SlackInteractionIntakeOptions["localeFor"];
   settleElicitation?: SlackInteractionIntakeOptions["settleElicitation"];
   revealElicitation?: SlackInteractionIntakeOptions["revealElicitation"];
+  revealFailure?: SlackInteractionIntakeOptions["revealFailure"];
   socket?: Pick<
     SlackSocketSourceOptions,
     "apiUrl" | "random" | "timeoutMs" | "pingIntervalMs" | "pongTimeoutMs"
@@ -50,6 +51,7 @@ export function createSlackEventSource(options: CreateSlackEventSourceOptions): 
       ...(options.revealElicitation === undefined
         ? {}
         : { revealElicitation: options.revealElicitation }),
+      ...(options.revealFailure === undefined ? {} : { revealFailure: options.revealFailure }),
     };
     const webhook = createSlackWebhookSource(shared);
     const interactivity = createSlackInteractivitySource(shared);
@@ -83,6 +85,7 @@ export function createSlackEventSource(options: CreateSlackEventSourceOptions): 
     ...(options.revealElicitation === undefined
       ? {}
       : { revealElicitation: options.revealElicitation }),
+    ...(options.revealFailure === undefined ? {} : { revealFailure: options.revealFailure }),
     ...options.socket,
   });
   return socket;

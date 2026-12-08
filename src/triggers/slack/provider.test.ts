@@ -121,7 +121,9 @@ describe("Slack Phase 1 trigger provider", () => {
 
     const match = (
       await provider.match(
-        external(project.id, revision.id, { content: "<@UBOT> repo=hub agent=opus investigate" }),
+        external(project.id, revision.id, {
+          content: "<@UBOT> repo=hub agent=opus investigate",
+        }),
       )
     )[0];
 
@@ -363,7 +365,7 @@ describe("Slack Phase 1 trigger provider", () => {
     assert.equal(client.messages[0]?.channelId, "D1");
     assert.equal(
       client.messages[0]?.content,
-      "I hit a problem and stopped before finishing. Mention me again to retry.",
+      "I hit a problem and stopped before finishing. Reply in this thread and I'll try again.",
     );
   });
 
@@ -591,15 +593,18 @@ describe("Slack Phase 1 trigger provider", () => {
 
     await provider.onAgentExecutionFailed?.(match.triggerContext, match.outputContext, "boom");
     assert.deepEqual(client.reactions, []);
-    assert.deepEqual(client.messages, [
-      {
-        organizationId: "org-1",
-        teamId: "T1",
-        channelId: "C1",
-        threadTs: "1700000000.000001",
-        content: "I hit a problem and stopped before finishing. Mention me again to retry.",
-      },
-    ]);
+    assert.equal(client.messages.length, 1);
+    assert.equal(client.messages[0]?.organizationId, "org-1");
+    assert.equal(client.messages[0]?.teamId, "T1");
+    assert.equal(client.messages[0]?.channelId, "C1");
+    assert.equal(client.messages[0]?.threadTs, "1700000000.000001");
+    assert.equal(
+      client.messages[0]?.content,
+      "I hit a problem and stopped before finishing. Reply in this thread and I'll try again.",
+    );
+    assert.equal(client.messages[0]?.content.includes("boom"), false);
+    assert.match(JSON.stringify(client.messages[0]?.blocks), /paseo_failure_details/);
+    assert.match(JSON.stringify(client.messages[0]?.blocks), /boom/);
 
     const stopped = new RecordingSlackClient();
     const stoppedProvider = createSlackTriggerProvider({
@@ -1238,16 +1243,13 @@ describe("Slack Phase 1 trigger provider", () => {
     assert.equal(match.outputContext.locale, "pt-BR");
 
     await provider.onAgentExecutionFailed?.(match.triggerContext, match.outputContext, "boom");
-    assert.deepEqual(client.messages, [
-      {
-        organizationId: "org-1",
-        teamId: "T1",
-        channelId: "C1",
-        threadTs: "1700000000.000001",
-        content:
-          "Tive um problema e parei antes de terminar. Me marque de novo para tentar outra vez.",
-      },
-    ]);
+    assert.equal(
+      client.messages[0]?.content,
+      "Tive um problema e parei antes de terminar. Responda nesta thread para eu tentar de novo.",
+    );
+    assert.equal(client.messages[0]?.content.includes("boom"), false);
+    assert.match(JSON.stringify(client.messages[0]?.blocks), /Detalhe técnico/);
+    assert.match(JSON.stringify(client.messages[0]?.blocks), /boom/);
   });
 
   it("posts a missing tool server in the trigger locale", async () => {
@@ -1339,6 +1341,71 @@ describe("Slack Phase 1 trigger provider", () => {
     assert.equal(match.triggerName, "thread-signal");
     assert.equal(match.interruptOnly, true);
     assert.equal(match.conversation?.key, '["slack","T1","C1","1795611989.216289"]');
+  });
+
+  it("resumes a failed thread when a person replies and ignores a bot", async () => {
+    const database = createMemoryDatabase();
+    const { project, revision, store } = await createActiveProjectConfiguration(
+      database,
+      configuration(),
+      { organizationId: "org-1" },
+    );
+    const conversation = {
+      key: '["slack","T1","C1","1795611989.216289"]',
+      label: "Slack thread",
+    };
+    const { run } = await database.createAcceptedTriggerRun({
+      organizationId: "org-1",
+      projectId: project.id,
+      configurationRevisionId: revision.id,
+      providerEventReceiptId: "11111111-1111-4111-8111-111111111199",
+      configuredTriggerName: "slack-run",
+      prompt: "classifique",
+      inputs: {},
+      triggerContext: {},
+      outputContext: {},
+      deadlineAt: new Date("2026-12-08T13:00:00Z"),
+      stepIds: ["slack-step"],
+      conversation,
+    });
+    await database.failWorkflowRun(
+      run.id,
+      "failed",
+      "No model response within 45s on the selected model.",
+    );
+    const provider = createSlackTriggerProvider({
+      configurationStoreForProject: () => store,
+      botUserIdForWorkspace: () => Promise.resolve("UBOT"),
+      client: new RecordingSlackClient(),
+      findConversationRun: (projectId, key) =>
+        database.findLatestTriggerRunByConversation(projectId, key),
+    });
+    const human = await provider.match(
+      threadSignal(project.id, revision.id, {
+        text: "tenta de novo",
+        authorId: "U1",
+      }),
+    );
+    if (typeof human === "string") throw new Error(`human reply was dropped: ${human}`);
+    assert.deepEqual(
+      human.map((match) => match.triggerName),
+      ["slack-run"],
+    );
+    const resumed = human[0];
+    if (!isAcceptedTriggerProviderMatch(resumed)) throw new Error("resume must be accepted");
+    assert.equal(resumed.interruptOnly, undefined);
+    assert.equal(resumed.invocation.prompt, "tenta de novo");
+    assert.equal(resumed.conversation?.key, conversation.key);
+
+    const bot = await provider.match(
+      threadSignal(project.id, revision.id, {
+        text: "Tive um problema e parei antes de terminar.",
+        authorId: "UBOT",
+        fromBot: true,
+        deliveryId: "slack-signal-bot",
+      }),
+    );
+    assert.equal(bot, "trigger_filters_rejected");
   });
 
   it("applies configured lifecycle reactions on start and completion", async () => {
@@ -1507,6 +1574,33 @@ describe("Slack Phase 1 trigger provider", () => {
   });
 });
 
+function threadSignal(
+  projectId: string,
+  configurationRevisionId: string,
+  input: { text: string; authorId: string; fromBot?: boolean; deliveryId?: string },
+) {
+  return {
+    providerEventReceiptId: "11111111-1111-4111-8111-111111111198",
+    organizationId: "org-1",
+    projectId,
+    configurationRevisionId,
+    resourceId: "T1",
+    source: "slack.thread_signal",
+    deliveryId: input.deliveryId ?? "slack-signal-human",
+    receivedAt: new Date("2026-12-08T12:20:00Z"),
+    payload: {
+      type: "message",
+      channelId: "C1",
+      channelType: "channel",
+      threadTs: "1795611989.216289",
+      messageTs: "1795612980.000001",
+      text: input.text,
+      authorId: input.authorId,
+      ...(input.fromBot === true ? { fromBot: true } : {}),
+    },
+  };
+}
+
 function configuration() {
   return {
     environments: [{ name: "slack-runner", kind: "daemon", daemon: "main", cwd: "/repo" }],
@@ -1577,7 +1671,11 @@ function inputFilterFanoutConfiguration() {
     ...base,
     triggers: [
       { ...first, name: "hub-only" },
-      { ...first, name: "paseo-only", filters: { ...first.filters, inputs: { repo: "paseo" } } },
+      {
+        ...first,
+        name: "paseo-only",
+        filters: { ...first.filters, inputs: { repo: "paseo" } },
+      },
     ],
   };
 }
@@ -1644,6 +1742,7 @@ class RecordingSlackClient implements SlackBotClient {
     channelId: string;
     threadTs: string;
     content: string;
+    blocks?: readonly Record<string, unknown>[];
   }> = [];
   threadReads: string[] = [];
   sharedReads: string[] = [];

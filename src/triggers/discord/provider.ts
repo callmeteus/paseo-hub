@@ -4,7 +4,7 @@ import type {
   AttachmentDescriptor,
 } from "../../attachments/capabilities.js";
 import { reportFailure } from "../../failures/index.js";
-import { agentFailureNotice, missingBillingUrl } from "../failure-notice.js";
+import { agentFailureCard, agentFailureNotice, missingBillingUrl } from "../failure-notice.js";
 import {
   type TriggerProvider,
   type TriggerProviderMatch,
@@ -243,15 +243,18 @@ export function createDiscordTriggerProvider(options: {
     async onAgentExecutionFailed(triggerContext, _outputContext, reason, reactionState) {
       await deleteReactionForPhase(options.bot, triggerContext.target, reactionState);
       await react(options.bot, triggerContext.target, "x");
+      const card = await agentFailureCard(
+        reason,
+        triggerContext.organizationId,
+        options.billingUrlForOrganization ?? missingBillingUrl,
+        { locale: triggerContext.locale },
+      );
       await postThreadNotice(
         options.bot,
         triggerContext.target,
-        await agentFailureNotice(
-          reason,
-          triggerContext.organizationId,
-          options.billingUrlForOrganization ?? missingBillingUrl,
-          { locale: triggerContext.locale },
-        ),
+        card.details.length === 0
+          ? card.summary
+          : `${card.summary}\n||${card.details.replaceAll("|", "/")}||`,
       );
       return null;
     },
@@ -362,7 +365,9 @@ function buildDiscordMergeData(
                 context_url: buildDiscordContextUrl(event),
               },
       },
-      trigger_thread_context: { status: event.threadId === null ? "not_applicable" : "deferred" },
+      trigger_thread_context: {
+        status: event.threadId === null ? "not_applicable" : "deferred",
+      },
     },
   };
 }
@@ -486,7 +491,11 @@ async function reactSafely(
       error,
       { operation: "discord.reaction.add", component: "triggers", provider: "discord" },
       {
-        diagnostic: { channelId: event.channelId, messageId: event.messageId, emoji: discordEmoji },
+        diagnostic: {
+          channelId: event.channelId,
+          messageId: event.messageId,
+          emoji: discordEmoji,
+        },
       },
     );
   }
@@ -522,7 +531,11 @@ async function deleteReactionSafely(
       error,
       { operation: "discord.reaction.cleanup", component: "triggers", provider: "discord" },
       {
-        diagnostic: { channelId: event.channelId, messageId: event.messageId, emoji: discordEmoji },
+        diagnostic: {
+          channelId: event.channelId,
+          messageId: event.messageId,
+          emoji: discordEmoji,
+        },
       },
     );
   }

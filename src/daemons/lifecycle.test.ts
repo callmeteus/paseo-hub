@@ -45,7 +45,10 @@ describe("execution workspace title", () => {
     );
     assert.equal(
       executionWorkspaceTitle(
-        { triggerName: "intake", title: `${"x".repeat(MAX_EXPLICIT_AGENT_TITLE_CHARS)} tail` },
+        {
+          triggerName: "intake",
+          title: `${"x".repeat(MAX_EXPLICIT_AGENT_TITLE_CHARS)} tail`,
+        },
         executionId,
       ),
       "x".repeat(MAX_EXPLICIT_AGENT_TITLE_CHARS),
@@ -126,7 +129,11 @@ describe("durable Hub action acknowledgement state", () => {
       let creates = 0;
       let currentSends = 0;
       let subscriptions = 0;
-      const agent = { id: AGENT_ID, workspaceId: "workspace-reconnect", status: "idle" as const };
+      const agent = {
+        id: AGENT_ID,
+        workspaceId: "workspace-reconnect",
+        status: "idle" as const,
+      };
       const agents: AgentConnection = {
         create: async () => {
           creates++;
@@ -529,6 +536,144 @@ describe("durable Hub action acknowledgement state", () => {
   });
 });
 
+function silentRetryIntent(): LaunchMachineIntent {
+  return {
+    kind: "launch_machine",
+    organizationId: "org-stop",
+    projectId: "project-stop",
+    triggerRunId: "run-stop",
+    triggerName: "resume",
+    environmentName: "runner",
+    environment: {
+      kind: "daemon",
+      daemonId: DAEMON_ID,
+      authoredSlug: "daemon-ack",
+      cwd: "/repo",
+    },
+    agent: { provider: "codex" },
+    prompt: "classifique o cartão",
+    allowOutputs: [],
+    autoArchive: false,
+    background: false,
+    triggerContext: { provider: "slack" },
+    outputContext: { provider: "slack" },
+    configurationRevisionId: "revision-stop",
+    hubConfig: {},
+  };
+}
+
+describe("silent first response", () => {
+  const executionId = "00000000-0000-4000-8000-0000000000f5";
+  const error =
+    "No model response within 45s on the selected model. OpenCode was still waiting, so the turn was stopped.";
+
+  async function openExecution(): Promise<{
+    database: ReturnType<typeof createMemoryDatabase>;
+    connection: AcknowledgementConnection;
+    lifecycle: DaemonDispatchLifecycle;
+    reasons: string[];
+  }> {
+    const database = createMemoryDatabase();
+    const reasons: string[] = [];
+    const provider: TriggerProvider = {
+      name: "slack",
+      eventNames: ["slack.mention"],
+      match: () => Promise.resolve([]),
+      onAgentExecutionFailed: async (_triggerContext, _outputContext, reason) => {
+        reasons.push(reason);
+      },
+    };
+    await database.insertAgentExecution({
+      id: executionId,
+      organizationId: "org-stop",
+      projectId: "project-stop",
+      machineId: null,
+      daemonId: DAEMON_ID,
+      triggerContext: { provider: "slack" },
+      outputContext: { provider: "slack" },
+      configurationRevisionId: "revision-stop",
+      launchIntent: silentRetryIntent(),
+    });
+    await database.attachAgentToExecution(executionId, DAEMON_ID, AGENT_ID);
+    const connection = new AcknowledgementConnection();
+    const lifecycle = createDaemonDispatchLifecycle({
+      database,
+      publicBaseUrl: "http://hub.test",
+      completionTokenSecret: "test-secret",
+      providers: [provider],
+      connectionForDaemon: (daemonId) => (daemonId === DAEMON_ID ? connection : undefined),
+    });
+    return { database, connection, lifecycle, reasons };
+  }
+
+  it("posts the daemon error when the turn fails for good", async () => {
+    const { database, connection, lifecycle, reasons } = await openExecution();
+    await lifecycle.handleAgentStreamEvent(
+      executionId,
+      {
+        type: "turn_retrying",
+        provider: "opencode",
+        attempt: 2,
+        maxAttempts: 3,
+        delayMs: 1000,
+      },
+      new Date("2026-12-08T12:10:00Z"),
+    );
+    assert.equal((await database.findAgentExecutionById(executionId))?.status, "spawning");
+    assert.deepEqual(reasons, []);
+
+    await lifecycle.handleAgentStreamEvent(
+      executionId,
+      {
+        type: "turn_failed",
+        provider: "opencode",
+        error,
+        code: "first_response_timeout",
+        retryOwned: true,
+        attempts: 3,
+      },
+      new Date("2026-12-08T12:11:00Z"),
+    );
+    assert.equal((await database.findAgentExecutionById(executionId))?.status, "failed");
+    assert.deepEqual(reasons, [error]);
+    assert.deepEqual(connection.sent, []);
+    await lifecycle.stop();
+  });
+
+  it("submits the stored prompt once when an old daemon did not retry", async () => {
+    const { database, connection, lifecycle, reasons } = await openExecution();
+    const missed = {
+      type: "turn_failed" as const,
+      provider: "opencode",
+      error,
+      code: "first_response_timeout",
+    };
+    await lifecycle.handleAgentStreamEvent(executionId, missed, new Date("2026-12-08T12:10:54Z"));
+    assert.notEqual((await database.findAgentExecutionById(executionId))?.status, "failed");
+    assert.deepEqual(connection.sent, ["classifique o cartão"]);
+    assert.deepEqual(reasons, []);
+
+    await lifecycle.handleAgentStreamEvent(executionId, missed, new Date("2026-12-08T12:12:00Z"));
+    assert.equal((await database.findAgentExecutionById(executionId))?.status, "failed");
+    assert.deepEqual(reasons, [error]);
+    assert.deepEqual(connection.sent, ["classifique o cartão"]);
+    await lifecycle.stop();
+  });
+
+  it("leaves any other failed turn running", async () => {
+    const { database, connection, lifecycle, reasons } = await openExecution();
+    await lifecycle.handleAgentStreamEvent(
+      executionId,
+      { type: "turn_failed", provider: "opencode", error: "turn failed" },
+      new Date("2026-12-08T12:10:54Z"),
+    );
+    assert.notEqual((await database.findAgentExecutionById(executionId))?.status, "failed");
+    assert.deepEqual(reasons, []);
+    assert.deepEqual(connection.sent, []);
+    await lifecycle.stop();
+  });
+});
+
 async function acknowledgementFixture() {
   const database = createMemoryDatabase({ now: () => new Date("2026-01-01T00:00:00.000Z") });
   await database.insertAgentExecution({
@@ -593,8 +738,8 @@ class AcknowledgementConnection implements DaemonConnection {
     get: async () => {
       throw new Error("not used");
     },
-    send: async () => {
-      throw new Error("not used");
+    send: async (_agentId, _messageId, text) => {
+      this.sent.push(text);
     },
     restore: async () => {
       throw new Error("not used");
@@ -608,12 +753,17 @@ class AcknowledgementConnection implements DaemonConnection {
         else
           listener({
             type: "agent_update",
-            agent: { id: event.agentId, workspaceId: "workspace", status: event.agent.status },
+            agent: {
+              id: event.agentId,
+              workspaceId: "workspace",
+              status: event.agent.status,
+            },
             timestamp: event.timestamp,
           });
       }),
   };
   readonly actions: Array<"interrupt" | "archive"> = [];
+  readonly sent: string[] = [];
   private readonly handlers = new Set<(event: DaemonEvent) => void | Promise<void>>();
 
   on(handler: (event: DaemonEvent) => void | Promise<void>): () => void {

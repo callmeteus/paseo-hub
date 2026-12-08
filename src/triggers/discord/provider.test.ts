@@ -512,7 +512,8 @@ describe("Discord Phase 1 trigger provider", () => {
         {
           channelId: "200",
           threadId: "207",
-          content: "I hit a problem and stopped before finishing. Mention me again to retry.",
+          content:
+            "I hit a problem and stopped before finishing. Reply in this thread and I'll try again.\n||boom||",
         },
         {
           channelId: "200",

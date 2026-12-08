@@ -1387,6 +1387,14 @@ export interface Database {
     providerEventReceiptId: string,
   ): Promise<TriggerRunRecord[]>;
   listTriggerRunsForProject(projectId: string, limit: number): Promise<TriggerRunRecord[]>;
+  /**
+   * The newest run stored for this conversation, whatever its status.
+   * Resume reads it to tell a dead thread from one that is still running.
+   */
+  findLatestTriggerRunByConversation(
+    projectId: string,
+    key: string,
+  ): Promise<TriggerRunRecord | undefined>;
   listProjectActivityRuns(
     projectId: string,
     limit: number,

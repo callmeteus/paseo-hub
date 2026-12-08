@@ -68,6 +68,7 @@ import type { JsonValue } from "../config/compiler.js";
 import { compileJsonSchema, formatJsonSchemaErrors } from "../workflows/json-schema.js";
 import type { Logger } from "pino";
 import { isHubFinishExecutionToolName } from "../hub/protocol.js";
+import { daemonOwnsTurnRetry, isSilentFirstResponseFailure } from "./turn-failure.js";
 import { terminalHubAction } from "./terminal-hub-action.js";
 
 export interface DaemonDispatchResult {
@@ -183,6 +184,8 @@ export class DaemonDispatchLifecycle {
   private readonly reconcilingHubActions = new Map<string, Promise<void>>();
   private readonly daemonRecoveries = new Set<Promise<void>>();
   private readonly executionSubscriptions = new Map<string, () => void>();
+  /** Executions whose silent first response this Hub already submitted once. */
+  private readonly silentFirstResponseRetries = new Set<string>();
   private stopping = false;
 
   constructor(private readonly options: DaemonDispatchLifecycleOptions) {
@@ -544,7 +547,9 @@ export class DaemonDispatchLifecycle {
     const tracked = Promise.resolve(accepted)
       .then(() => this.spawnPreparedDispatch(prepared, false))
       .catch((error: unknown) => {
-        this.report(error, "daemon.dispatch.durable", { executionId: prepared.execution.id });
+        this.report(error, "daemon.dispatch.durable", {
+          executionId: prepared.execution.id,
+        });
       })
       .finally(() => {
         if (this.activeExecutionDispatches.get(prepared.execution.id) === tracked) {
@@ -791,6 +796,7 @@ export class DaemonDispatchLifecycle {
     event: DaemonAgentStreamEvent,
     observedAt: Date,
   ): Promise<void> {
+    if (event.type !== "turn_failed") this.noteSilentRetryProgress(executionId, event);
     switch (event.type) {
       case "thread_started":
         if (await this.refreshAgentIdleDeadline(executionId, observedAt)) {
@@ -800,8 +806,14 @@ export class DaemonDispatchLifecycle {
       case "timeline":
         await this.refreshAgentIdleDeadline(executionId, observedAt);
         return;
-      case "turn_completed":
+      case "turn_retrying":
+        await this.refreshAgentIdleDeadline(executionId, observedAt);
+        return;
       case "turn_failed":
+        await this.refreshAgentIdleDeadline(executionId, observedAt);
+        await this.settleTurnFailure(executionId, event);
+        return;
+      case "turn_completed":
       case "turn_canceled":
         await this.refreshAgentIdleDeadline(executionId, observedAt);
         return;
@@ -814,6 +826,73 @@ export class DaemonDispatchLifecycle {
     }
 
     return assertNeverAgentStreamEvent(event);
+  }
+
+  /**
+   * A token or a finished turn means the one Hub retry produced something.
+   * A later status error is a real interrupt again.
+   */
+  private noteSilentRetryProgress(executionId: string, event: DaemonAgentStreamEvent): void {
+    if (!this.silentFirstResponseRetries.has(executionId)) return;
+    if (event.type === "turn_completed" || event.type === "turn_canceled") {
+      this.silentFirstResponseRetries.delete(executionId);
+      return;
+    }
+    if (event.type !== "timeline") return;
+    const kind = event.item.type;
+    if (kind === "assistant_message" || kind === "tool_call" || kind === "reasoning") {
+      this.silentFirstResponseRetries.delete(executionId);
+    }
+  }
+
+  /**
+   * A silent first response fails the run with the daemon error, unless an old
+   * daemon left a miss that this Hub has not submitted yet.
+   *
+   * Any other `turn_failed` only refreshes the idle deadline. A later turn, or
+   * the authenticated completion, can still finish that run.
+   */
+  private async settleTurnFailure(
+    executionId: string,
+    event: Extract<DaemonAgentStreamEvent, { type: "turn_failed" }>,
+  ): Promise<void> {
+    if (!isSilentFirstResponseFailure(event)) return;
+    if (
+      daemonOwnsTurnRetry(event) ||
+      this.silentFirstResponseRetries.has(executionId) ||
+      !(await this.retrySilentFirstResponse(executionId, event))
+    ) {
+      await this.failAgentExecution(executionId, event.error);
+      this.silentFirstResponseRetries.delete(executionId);
+    }
+  }
+
+  /**
+   * Submits the stored prompt once. Returns true when that submit was started,
+   * including when the submit itself failed and the run was already failed here.
+   */
+  private async retrySilentFirstResponse(
+    executionId: string,
+    event: Extract<DaemonAgentStreamEvent, { type: "turn_failed" }>,
+  ): Promise<boolean> {
+    if (!isSilentFirstResponseFailure(event)) return false;
+    const execution = await this.options.database.findAgentExecutionById(executionId);
+    if (execution === undefined || isTerminalExecutionStatus(execution.status)) return false;
+    const prompt = execution.launchIntent?.prompt;
+    if (execution.daemonId === null || execution.daemonAgentId === null) return false;
+    if (prompt === undefined || prompt.trim().length === 0) return false;
+    const connection = this.options.connectionForDaemon(execution.daemonId);
+    if (connection === undefined) return false;
+    this.silentFirstResponseRetries.add(executionId);
+    try {
+      await connection.agents.send(execution.daemonAgentId, randomUUID(), prompt);
+      return true;
+    } catch (error) {
+      this.report(error, "daemon.turn.silent-retry", { executionId });
+      await this.failAgentExecution(executionId, event.error);
+      this.silentFirstResponseRetries.delete(executionId);
+      return true;
+    }
   }
 
   /**
@@ -951,6 +1030,9 @@ export class DaemonDispatchLifecycle {
     observedAt: Date,
   ): Promise<void> {
     if (status === "error" || status === "closed") {
+      // The one Hub retry is in flight. A status blip must not fail the run as an interrupt
+      // and skip the notice the real turn_failed will post.
+      if (this.silentFirstResponseRetries.has(executionId)) return;
       await this.failAgentExecution(executionId, "agent_interrupted");
       return;
     }
@@ -1127,7 +1209,9 @@ export class DaemonDispatchLifecycle {
         }
         this.armExecutionDeadline(execution);
       } catch (error: unknown) {
-        this.report(error, "daemon.execution.deadline.recover", { executionId: execution.id });
+        this.report(error, "daemon.execution.deadline.recover", {
+          executionId: execution.id,
+        });
       }
     }
   }
@@ -1623,7 +1707,9 @@ export class DaemonDispatchLifecycle {
         executionId: execution.id,
         triggerContext: execution.triggerContext,
       }).catch((error: unknown) => {
-        this.report(error, "daemon.provider.terminal-cleanup", { executionId: execution.id });
+        this.report(error, "daemon.provider.terminal-cleanup", {
+          executionId: execution.id,
+        });
       });
     }
     const authority = this.options.executionAuthority;
@@ -2093,7 +2179,9 @@ export class DaemonDispatchLifecycle {
       await this.expireExecutionAtCurrentDeadline(executionId).catch((error: unknown) => {
         this.report(error, "daemon.execution.timeout.retry", { executionId });
         void this.retryExecutionDeadline(executionId).catch((retryError: unknown) => {
-          this.report(retryError, "daemon.execution.timeout.retry-schedule", { executionId });
+          this.report(retryError, "daemon.execution.timeout.retry-schedule", {
+            executionId,
+          });
         });
       });
     }, 1_000);

@@ -6,7 +6,14 @@ import type {
   AttachmentDescriptor,
 } from "../../attachments/capabilities.js";
 import { reportFailure } from "../../failures/index.js";
-import { agentFailureNotice, missingBillingUrl } from "../failure-notice.js";
+import { agentFailureCard, missingBillingUrl } from "../failure-notice.js";
+import {
+  isHumanThreadResume,
+  isResumableFailedRun,
+  reusableRunInputs,
+} from "../failed-thread-resume.js";
+import { slackFailureBlocks } from "./failure-card.js";
+import type { TriggerRunRecord } from "../../db/types.js";
 import {
   type ExternalTrigger,
   type TriggerProvider,
@@ -165,6 +172,11 @@ export function createSlackTriggerProvider(options: {
   client: SlackBotClient;
   attachments?: AttachmentCapabilityRegistry;
   billingUrlForOrganization?: (organizationId: string) => Promise<string>;
+  /**
+   * Latest run for a conversation key. Absent keeps a thread reply from resuming a dead run.
+   * Tests that only cover interruption omit it.
+   */
+  findConversationRun?: (projectId: string, key: string) => Promise<TriggerRunRecord | undefined>;
 }): TriggerProvider<"slack", SlackTriggerContext, SlackOutputContext, SlackMaterializedContext> {
   async function readRepliesAfterMessage(
     launch: {
@@ -228,9 +240,11 @@ export function createSlackTriggerProvider(options: {
   }
 
   /**
-   * A reply or edit in a thread is not a case. Only triggers that opted in to
-   * interrupting a conversation can act on it, and their whole filter set is
-   * still evaluated against the signal's text, author and channel.
+   * A reply in a thread is not a new case by itself.
+   *
+   * A trigger that opted into interrupting a live conversation can still stop that
+   * conversation. A person answering a thread whose last run failed resumes that
+   * trigger. A bot, including the card this app posted, does not.
    */
   async function matchThreadSignal(
     signalEvent: ExternalTrigger,
@@ -269,7 +283,6 @@ export function createSlackTriggerProvider(options: {
       signalEvent.connectionId,
       SLACK_THREAD_SIGNAL_SOURCE,
     ).filter((match) => match.trigger.filters?.interrupt_active_thread_execution === true);
-    if (matched.length === 0) return "trigger_filters_rejected";
     const outputContext: SlackOutputContext = {
       provider: "slack",
       organizationId: signalEvent.organizationId,
@@ -278,10 +291,10 @@ export function createSlackTriggerProvider(options: {
       threadTs: signal.threadTs,
       messageTs: signal.messageTs,
     };
-    return matched.map((match) => ({
+    const interruptMatches = matched.map((match) => ({
       triggerName: match.trigger.name,
       triggerContext: {
-        provider: "slack",
+        provider: "slack" as const,
         target: outputContext,
         event: buildSlackMergeData(event, botUserId, signalEvent.connectionId),
       },
@@ -292,9 +305,62 @@ export function createSlackTriggerProvider(options: {
         key: JSON.stringify(["slack", teamId, signal.channelId, signal.threadTs]),
         label: "Slack thread",
       },
-      invocation: { status: "accepted", prompt: signal.text, inputs: {} },
-      interruptOnly: true,
+      invocation: { status: "accepted" as const, prompt: signal.text, inputs: {} },
+      interruptOnly: true as const,
     }));
+    const resume = await resumeFailedThread(signalEvent, signal, event, botUserId, stored);
+    if (interruptMatches.length === 0 && resume === undefined) return "trigger_filters_rejected";
+    return resume === undefined ? interruptMatches : [...interruptMatches, resume];
+  }
+
+  /**
+   * A human reply in a dead thread. The lookup is skipped for bots, so a card
+   * posted by this app cannot open another case.
+   */
+  async function resumeFailedThread(
+    signalEvent: ExternalTrigger,
+    signal: z.infer<typeof SlackThreadSignalSchema>,
+    event: NormalizedSlackMentionEvent,
+    botUserId: string,
+    stored: { configuration: { triggers: readonly CompiledTriggerConfig[] } },
+  ): Promise<TriggerProviderMatch<SlackTriggerContext, SlackOutputContext> | undefined> {
+    if (options.findConversationRun === undefined) return undefined;
+    if (!isHumanThreadResume(signal)) return undefined;
+    const conversation = slackConversation(event);
+    const run = await options.findConversationRun(signalEvent.projectId, conversation.key);
+    if (!isResumableFailedRun(run)) return undefined;
+    const compiled = stored.configuration.triggers.find(
+      (candidate) => candidate.name === run.configuredTriggerName,
+    );
+    if (compiled === undefined) return undefined;
+    const slackAgent = openingSlackAgentBlock(compiled.steps);
+    const outputContext: SlackOutputContext = {
+      provider: "slack",
+      organizationId: signalEvent.organizationId,
+      teamId: event.teamId,
+      channelId: signal.channelId,
+      threadTs: signal.threadTs,
+      messageTs: signal.messageTs,
+      ...(compiled.locale === undefined ? {} : { locale: compiled.locale }),
+      ...(slackAgent === undefined ? {} : { slackAgent }),
+    };
+    return {
+      triggerName: compiled.name,
+      triggerContext: {
+        provider: "slack",
+        target: outputContext,
+        event: buildSlackMergeData(event, botUserId, signalEvent.connectionId),
+      },
+      outputContext,
+      configurationRevisionId: signalEvent.configurationRevisionId,
+      hubConfig: stored.configuration,
+      conversation,
+      invocation: {
+        status: "accepted",
+        prompt: signal.text,
+        inputs: reusableRunInputs(run.inputs) ?? defaultInputs(compiled.inputs ?? {}),
+      },
+    };
   }
 
   return {
@@ -504,7 +570,12 @@ export function createSlackTriggerProvider(options: {
         reportFailure(
           error,
           { operation: "slack.reaction.start", component: "triggers", provider: "slack" },
-          { diagnostic: { teamId: context.target.teamId, channelId: context.target.channelId } },
+          {
+            diagnostic: {
+              teamId: context.target.teamId,
+              channelId: context.target.channelId,
+            },
+          },
         );
       }
       const target = slackAgentTarget(context, outputContext);
@@ -520,8 +591,17 @@ export function createSlackTriggerProvider(options: {
       } catch (error) {
         reportFailure(
           error,
-          { operation: "slack.agent.session.start", component: "triggers", provider: "slack" },
-          { diagnostic: { teamId: context.target.teamId, channelId: context.target.channelId } },
+          {
+            operation: "slack.agent.session.start",
+            component: "triggers",
+            provider: "slack",
+          },
+          {
+            diagnostic: {
+              teamId: context.target.teamId,
+              channelId: context.target.channelId,
+            },
+          },
         );
       }
     },
@@ -541,7 +621,7 @@ export function createSlackTriggerProvider(options: {
       await failWithNotice(
         options.client,
         context.target,
-        await agentFailureNotice(
+        await agentFailureCard(
           reason,
           context.target.organizationId,
           options.billingUrlForOrganization ?? missingBillingUrl,
@@ -587,7 +667,7 @@ export function createSlackTriggerProvider(options: {
         await failWithNotice(
           options.client,
           context.target,
-          await agentFailureNotice(
+          await agentFailureCard(
             reason,
             context.target.organizationId,
             options.billingUrlForOrganization ?? missingBillingUrl,
@@ -957,13 +1037,25 @@ async function registerAttachments(
 async function failWithNotice(
   client: SlackBotClient,
   event: SlackOutputContext,
-  reason: string,
+  notice: { summary: string; details: string },
 ): Promise<void> {
+  const locale = event.locale ?? "en";
   await client.sendMessage({
     organizationId: event.organizationId,
     teamId: event.teamId,
     channelId: event.channelId,
     threadTs: event.threadTs,
-    content: reason,
+    content: notice.summary,
+    ...(notice.details.length === 0
+      ? {}
+      : {
+          blocks: slackFailureBlocks({
+            summary: notice.summary,
+            details: notice.details,
+            locale,
+            organizationId: event.organizationId,
+            expanded: false,
+          }),
+        }),
   });
 }
