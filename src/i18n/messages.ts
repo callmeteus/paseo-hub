@@ -71,6 +71,8 @@ export interface MessageCatalog {
   "elicitation.refused": (params: MessageParams) => string;
   /** Line replacing the buttons when the deadline passed. */
   "elicitation.expired": (params: MessageParams) => string;
+  /** Line replacing the buttons when the daemon dropped the call behind the card. */
+  "elicitation.abandoned": (params: MessageParams) => string;
   /** Answer to a click from someone the trigger did not allow. */
   "elicitation.notApprover": (params: MessageParams) => string;
   /** Card shown instead of a confirmation the buttons cannot fill. */
@@ -187,6 +189,7 @@ export const en: MessageCatalog = {
   "elicitation.allowed": (params) => `${text(params, "user")} released it`,
   "elicitation.refused": (params) => `${text(params, "user")} refused it`,
   "elicitation.expired": () => "Expired without an answer",
+  "elicitation.abandoned": () => "The call behind this request ended; nothing was done",
   "elicitation.notApprover": (params) =>
     `Only ${text(params, "approvers")} can answer this request.`,
   "elicitation.requiredFields": (params) =>
@@ -299,6 +302,7 @@ export const ptBR: MessageCatalog = {
   "elicitation.allowed": (params) => `${text(params, "user")} liberou`,
   "elicitation.refused": (params) => `${text(params, "user")} recusou`,
   "elicitation.expired": () => "Expirou sem resposta",
+  "elicitation.abandoned": () => "A chamada deste pedido terminou; nada foi executado",
   "elicitation.notApprover": (params) =>
     `Só ${text(params, "approvers")} pode responder este pedido.`,
   "elicitation.requiredFields": (params) =>
@@ -399,6 +403,7 @@ export const MESSAGE_KEYS: readonly MessageKey[] = [
   "elicitation.allowed",
   "elicitation.refused",
   "elicitation.expired",
+  "elicitation.abandoned",
   "elicitation.notApprover",
   "elicitation.requiredFields",
   "contract.stateLine",

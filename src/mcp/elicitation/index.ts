@@ -108,6 +108,8 @@ export interface ElicitationClickOutcome {
 
 interface PendingElicitation extends ElicitationCardView {
   requestId: string;
+  /** Identity of the request: same execution, server, tool and message. */
+  key: string;
   executionId: string;
   daemonId: string;
   server: string;
@@ -118,11 +120,14 @@ interface PendingElicitation extends ElicitationCardView {
   target: ElicitationTarget;
   messageTs: string;
   approvers: ElicitationApprovers;
+  poster: ElicitationCardPoster;
   timer: NodeJS.Timeout;
   /** A plugin lookup is in flight. Another click waits until it finishes. */
   resolving: boolean;
   settled: boolean;
-  resolve: (answer: { action: HubMcpElicitationAction; content?: Record<string, unknown> }) => void;
+  /** The answer every caller waiting on this card receives. */
+  answer: Promise<{ action: HubMcpElicitationAction; content?: Record<string, unknown> }>;
+  settle: (answer: { action: HubMcpElicitationAction; content?: Record<string, unknown> }) => void;
 }
 
 export interface ElicitationHandleInput extends HubMcpElicitationRequest {
@@ -131,6 +136,15 @@ export interface ElicitationHandleInput extends HubMcpElicitationRequest {
 
 const posters = new Map<ElicitationTarget["provider"], ElicitationCardPoster>();
 const pending = new Map<string, PendingElicitation>();
+/**
+ * Cards by the request they answer.
+ *
+ * A model that retries the same tool call with the same arguments and the same
+ * idempotency key is asking the same question again. It gets the card that is
+ * already on screen instead of a second one; two buttons for one decision is
+ * how a person ends up releasing something twice.
+ */
+const pendingByKey = new Map<string, PendingElicitation>();
 let database: Pick<Database, "findAgentExecutionByDaemonAgent"> | undefined;
 
 /** The provider modules call this once, at registration time. */
@@ -152,8 +166,24 @@ export function connectElicitationCards(
 export function resetElicitationCardsForTests(): void {
   for (const entry of pending.values()) clearTimeout(entry.timer);
   pending.clear();
+  pendingByKey.clear();
   posters.clear();
   database = undefined;
+}
+
+/**
+ * Identity of one request.
+ *
+ * The daemon does not send the tool arguments, so the rendered message is the
+ * argument the Hub can compare: the MCP server puts the target and the
+ * idempotency key in it.
+ *
+ * @param executionId - Execution that owns the agent
+ * @param input - Request the daemon forwarded
+ * @returns Key two equivalent requests share
+ */
+function elicitationKey(executionId: string, input: ElicitationHandleInput): string {
+  return [executionId, input.server, input.tool ?? "", input.message].join("\u0000");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -334,6 +364,24 @@ export async function handleElicitationRequest(
   if (poster === undefined) return { action: "decline" };
   const locale = localeOf(target);
 
+  // A repeat of a request still on screen joins that card instead of opening a
+  // second one: the person decides once, and both calls get the same answer.
+  const key = elicitationKey(execution.id, input);
+  const open = pendingByKey.get(key);
+  if (open !== undefined && !open.settled) {
+    logger.info(
+      {
+        operation: "mcp.elicitation.reused",
+        executionId: execution.id,
+        trigger: triggerNameOf(execution),
+        server: input.server,
+        tool: input.tool,
+      },
+      "MCP elicitation reused the open card",
+    );
+    return await open.answer;
+  }
+
   const view = elicitationCardView(input, locale);
   const messageId = input.requestId.length > 0 ? input.requestId : `elicit-${randomUUID()}`;
 
@@ -396,59 +444,117 @@ export async function handleElicitationRequest(
     daemonTimeoutMs: input.timeoutMs,
   });
 
-  return await new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      const entry = pending.get(messageId);
-      if (entry === undefined) return;
-      pending.delete(messageId);
-      entry.settled = true;
-      entry.resolve({ action: "decline" });
-      void poster
-        .update({
-          target,
-          messageTs: entry.messageTs,
-          text: entry.text,
-          title: entry.title,
-          body: entry.body,
-          line: message(locale, "elicitation.expired"),
-        })
-        .catch(() => undefined);
-      logElicitation("expired", input, execution, []);
-    }, timeoutSeconds * 1000);
-    // A timer that keeps the process alive while waiting for a person is wrong.
-    timer.unref?.();
-    pending.set(messageId, {
-      requestId: messageId,
+  let settle!: (answer: {
+    action: HubMcpElicitationAction;
+    content?: Record<string, unknown>;
+  }) => void;
+  const answer = new Promise<{
+    action: HubMcpElicitationAction;
+    content?: Record<string, unknown>;
+  }>((resolve) => {
+    settle = resolve;
+  });
+
+  const timer = setTimeout(() => {
+    const entry = pending.get(messageId);
+    if (entry === undefined) return;
+    pending.delete(messageId);
+    pendingByKey.delete(key);
+    entry.settled = true;
+    entry.settle({ action: "decline" });
+    void poster
+      .update({
+        target,
+        messageTs: entry.messageTs,
+        text: entry.text,
+        title: entry.title,
+        body: entry.body,
+        line: message(locale, "elicitation.expired"),
+      })
+      .catch(() => undefined);
+    logElicitation("expired", input, execution, []);
+  }, timeoutSeconds * 1000);
+  // A timer that keeps the process alive while waiting for a person is wrong.
+  timer.unref?.();
+  const entry: PendingElicitation = {
+    requestId: messageId,
+    key,
+    executionId: execution.id,
+    daemonId: input.daemonId,
+    server: input.server,
+    tool: input.tool,
+    ...view,
+    allowLabel: message(locale, "elicitation.allow"),
+    declineLabel: message(locale, "elicitation.decline"),
+    expanded: false,
+    target,
+    messageTs: posted.messageTs,
+    approvers,
+    poster,
+    timer,
+    resolving: false,
+    settled: false,
+    answer,
+    settle,
+  };
+  pending.set(messageId, entry);
+  pendingByKey.set(key, entry);
+  logger.info(
+    {
+      operation: "mcp.elicitation.card",
       executionId: execution.id,
-      daemonId: input.daemonId,
+      trigger: triggerNameOf(execution),
       server: input.server,
       tool: input.tool,
-      ...view,
-      allowLabel: message(locale, "elicitation.allow"),
-      declineLabel: message(locale, "elicitation.decline"),
-      expanded: false,
-      target,
-      messageTs: posted.messageTs,
-      approvers,
-      timer,
-      resolving: false,
-      settled: false,
-      resolve,
-    });
-    logger.info(
-      {
-        operation: "mcp.elicitation.card",
-        executionId: execution.id,
-        trigger: triggerNameOf(execution),
-        server: input.server,
-        tool: input.tool,
-        provider: target.provider,
-        timeoutSeconds,
-        approvers: approvers.entries,
-      },
-      "MCP elicitation card posted",
-    );
-  });
+      provider: target.provider,
+      timeoutSeconds,
+      approvers: approvers.entries,
+    },
+    "MCP elicitation card posted",
+  );
+  return await answer;
+}
+
+/**
+ * Closes a card whose MCP call is gone.
+ *
+ * The daemon drops a call when the client cancels it or the session ends. The
+ * card must stop offering a button: the answer would go nowhere, and a person
+ * who clicks it believes the work happened.
+ *
+ * @param requestId - Request the daemon abandoned
+ * @param reason - Why the daemon stopped waiting, when it says
+ * @returns Nothing.
+ */
+export function abandonElicitation(requestId: string, reason?: string): void {
+  const entry = pending.get(requestId);
+  if (entry === undefined || entry.settled) return;
+  pending.delete(requestId);
+  pendingByKey.delete(entry.key);
+  clearTimeout(entry.timer);
+  entry.settled = true;
+  entry.settle({ action: "cancel" });
+  void entry.poster
+    .update({
+      target: entry.target,
+      messageTs: entry.messageTs,
+      text: entry.text,
+      title: entry.title,
+      body: entry.body,
+      line: message(localeOf(entry.target), "elicitation.abandoned"),
+    })
+    .catch(() => undefined);
+  logger.info(
+    {
+      operation: "mcp.elicitation.abandoned",
+      executionId: entry.executionId,
+      server: entry.server,
+      tool: entry.tool,
+      reason: reason ?? null,
+      at: new Date().toISOString(),
+    },
+    "MCP elicitation answered",
+  );
 }
 
 /**
@@ -492,10 +598,11 @@ export async function settleElicitationClick(
     };
   }
   pending.delete(input.requestId);
+  pendingByKey.delete(entry.key);
   clearTimeout(entry.timer);
   entry.settled = true;
   const allow = input.decision === "allow";
-  entry.resolve(allow ? { action: "accept", content: {} } : { action: "decline" });
+  entry.settle(allow ? { action: "accept", content: {} } : { action: "decline" });
   logger.info(
     {
       operation: "mcp.elicitation.answer",

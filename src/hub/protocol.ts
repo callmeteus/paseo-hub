@@ -276,6 +276,24 @@ export type HubMcpElicitationRequest = z.infer<
 >["message"]["payload"];
 export type HubMcpElicitationAction = "accept" | "decline" | "cancel";
 
+/**
+ * The daemon dropped the call a card is waiting for.
+ *
+ * A daemon-side cancellation (the client cancelled the tool call, the session
+ * ended) leaves a card whose button cannot do anything. The Hub closes it
+ * instead of waiting for its own deadline.
+ */
+export const HubMcpElicitationAbandonEnvelopeSchema = z.object({
+  type: z.literal("session"),
+  message: z.object({
+    type: z.literal("hub.mcp.elicitation.abandon"),
+    payload: z.object({
+      requestId: z.string(),
+      reason: z.string().optional(),
+    }),
+  }),
+});
+
 export const RpcErrorSchema = z.object({
   type: z.literal("rpc_error"),
   payload: z.object({
