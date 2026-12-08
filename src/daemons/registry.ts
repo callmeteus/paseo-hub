@@ -19,6 +19,7 @@ import {
   HubDaemonHelloSchema,
   HubDaemonServerInfoEnvelopeSchema,
   HubMcpElicitationRequestEnvelopeSchema,
+  HubMcpElicitationAbandonEnvelopeSchema,
   type HubMcpElicitationAction,
   type HubMcpElicitationRequest,
 } from "../hub/protocol.js";
@@ -81,6 +82,9 @@ export type DaemonElicitationHandler = (
 type DaemonConnectedHandler = (daemon: DaemonRecord) => void | Promise<void>;
 type DaemonRevokedHandler = (daemon: DaemonRecord) => void | Promise<void>;
 
+/** Closes a confirmation card the daemon no longer needs answered. */
+type DaemonElicitationAbandonHandler = (requestId: string, reason?: string) => void;
+
 export class ActiveDaemonRegistry {
   private readonly active = new Map<string, ActiveSocket>();
   private readonly pendingByDaemon = new Map<string, Map<string, PendingRequest>>();
@@ -89,6 +93,7 @@ export class ActiveDaemonRegistry {
   private readonly presenceWrites = new Set<Promise<void>>();
   private generation = 0;
   private elicitationHandler: DaemonElicitationHandler | undefined;
+  private elicitationAbandonHandler: DaemonElicitationAbandonHandler | undefined;
 
   constructor(
     private readonly database: Pick<Database, "setDaemonPresence" | "touchDaemon">,
@@ -99,6 +104,19 @@ export class ActiveDaemonRegistry {
   /** Installs the MCP confirmation handler. Without it the daemon's ask is declined. */
   onElicitation(handler: DaemonElicitationHandler | undefined): void {
     this.elicitationHandler = handler;
+  }
+
+  /**
+   * Installs the handler that closes a card whose call the daemon dropped.
+   *
+   * Without it the card stays on screen until its own deadline, offering a
+   * button whose request no longer exists.
+   *
+   * @param handler - Called with the abandoned request id and the daemon's reason
+   * @returns Nothing.
+   */
+  onElicitationAbandon(handler: DaemonElicitationAbandonHandler | undefined): void {
+    this.elicitationAbandonHandler = handler;
   }
 
   accept(
@@ -340,6 +358,14 @@ export class ActiveDaemonRegistry {
     const elicitation = HubMcpElicitationRequestEnvelopeSchema.safeParse(value);
     if (elicitation.success) {
       void this.answerElicitation(active, elicitation.data.message.payload);
+      return;
+    }
+    const abandoned = HubMcpElicitationAbandonEnvelopeSchema.safeParse(value);
+    if (abandoned.success) {
+      this.elicitationAbandonHandler?.(
+        abandoned.data.message.payload.requestId,
+        abandoned.data.message.payload.reason,
+      );
       return;
     }
     const envelope = HubExecutionOutboundSchema.safeParse(value);

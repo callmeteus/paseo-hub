@@ -49,7 +49,11 @@ import { createWebhookProvider } from "./triggers/webhook/provider.js";
 import { receiveAutomationWebhook } from "./triggers/webhook/receive.js";
 import { createTriggerPublicCapability } from "./triggers/public-operations.js";
 import { DaemonRegistration } from "./daemons/registration.js";
-import { connectElicitationCards, handleElicitationRequest } from "./mcp/elicitation/index.js";
+import {
+  abandonElicitation,
+  connectElicitationCards,
+  handleElicitationRequest,
+} from "./mcp/elicitation/index.js";
 import { CliAuthorizations } from "./cli-authorizations/index.js";
 import type { BrowserOrganizationAccess } from "./auth/browser-organization-access.js";
 import { createPublicApi, type PublicApi, type PublicApiComposition } from "./public-api/index.js";
@@ -141,6 +145,7 @@ function attachElicitation(database: Database | null, daemons: ActiveDaemonRegis
   daemons?.onElicitation((daemon, request) =>
     handleElicitationRequest({ ...request, daemonId: daemon.id }),
   );
+  daemons?.onElicitationAbandon((requestId, reason) => abandonElicitation(requestId, reason));
 }
 
 export function createHubApplication(options: HubRuntimeOptions): HubApplication {

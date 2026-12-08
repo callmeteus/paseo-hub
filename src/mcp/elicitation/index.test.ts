@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentExecutionRecord } from "../../db/types.js";
 import {
   DEFAULT_ELICITATION_TIMEOUT_SECONDS,
+  abandonElicitation,
   bindElicitationCards,
   connectElicitationCards,
   elicitationApprovers,
@@ -162,7 +163,25 @@ describe("elicitation message split", () => {
 });
 
 describe("elicitation cards", () => {
-  afterEach(() => resetElicitationCardsForTests());
+  afterEach(() => {
+    vi.useRealTimers();
+    resetElicitationCardsForTests();
+  });
+
+  /** A request the tests can vary one field at a time. */
+  function request(overrides: Partial<Parameters<typeof handleElicitationRequest>[0]> = {}) {
+    return {
+      daemonId: "daemon-1",
+      requestId: "req-1",
+      agentId: "agent-1",
+      server: "luckymaker-prod",
+      tool: "lm_prod_ssh_exec",
+      message: "Run `hostname` on prod-1?",
+      requestedSchema: { type: "object", properties: {} },
+      timeoutMs: 1_200_000,
+      ...overrides,
+    };
+  }
 
   it("posts the card and accepts when the approver releases", async () => {
     const poster = posterStub();
@@ -201,6 +220,72 @@ describe("elicitation cards", () => {
     expect(settled?.line).toBe("<@U1> liberou");
     expect(settled?.title).toBe("Run `hostname` on prod-1?");
     await expect(answer).resolves.toEqual({ action: "accept", content: {} });
+  });
+
+  it("still accepts a click made long after the call used to be cut", async () => {
+    const poster = posterStub();
+    bindElicitationCards("slack", poster);
+    connectElicitationCards({ findAgentExecutionByDaemonAgent: async () => execution() });
+
+    const answer = handleElicitationRequest(
+      request({ message: "Liberar R$ 51,12 na conta 310340?" }),
+    );
+    await vi.waitFor(() => expect(poster.post).toHaveBeenCalled());
+
+    // The old client budget was sixty seconds; the person read the card first.
+    vi.useFakeTimers();
+    vi.advanceTimersByTime(90_000);
+    const settled = await settleElicitationClick({
+      requestId: "req-1",
+      decision: "allow",
+      actor: { id: "U1" },
+    });
+    vi.useRealTimers();
+
+    expect(settled?.line).toBe("<@U1> liberou");
+    await expect(answer).resolves.toEqual({ action: "accept", content: {} });
+    expect(poster.update).not.toHaveBeenCalled();
+  });
+
+  it("joins the open card when the same request arrives again", async () => {
+    const poster = posterStub();
+    bindElicitationCards("slack", poster);
+    connectElicitationCards({ findAgentExecutionByDaemonAgent: async () => execution() });
+
+    const message = "Liberar R$ 51,12 na conta 310340? chave 9f2c";
+    const first = handleElicitationRequest(request({ requestId: "req-a", message }));
+    await vi.waitFor(() => expect(poster.post).toHaveBeenCalled());
+    const second = handleElicitationRequest(request({ requestId: "req-b", message }));
+
+    // Let the repeat reach the open card before anybody answers it.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await settleElicitationClick({ requestId: "req-a", decision: "allow", actor: { id: "U1" } });
+
+    expect(poster.post).toHaveBeenCalledTimes(1);
+    await expect(first).resolves.toEqual({ action: "accept", content: {} });
+    await expect(second).resolves.toEqual({ action: "accept", content: {} });
+  });
+
+  it("closes the card when the call behind it is gone", async () => {
+    const poster = posterStub();
+    bindElicitationCards("slack", poster);
+    connectElicitationCards({ findAgentExecutionByDaemonAgent: async () => execution() });
+
+    const answer = handleElicitationRequest(request({ message: "Liberar R$ 51,12?" }));
+    await vi.waitFor(() => expect(poster.post).toHaveBeenCalled());
+
+    abandonElicitation("req-1", "the tool call was cancelled");
+
+    await expect(answer).resolves.toEqual({ action: "cancel" });
+    expect(poster.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        messageTs: "900.1",
+        line: "A chamada deste pedido terminou; nada foi executado",
+      }),
+    );
+    expect(
+      await settleElicitationClick({ requestId: "req-1", decision: "allow", actor: { id: "U1" } }),
+    ).toBeUndefined();
   });
 
   it("opens the technical block without answering the confirmation", async () => {
