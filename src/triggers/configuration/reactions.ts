@@ -77,6 +77,19 @@ export function flattenTriggerReactions(authored: TriggerDocument): FlattenedRea
         });
         continue;
       }
+      if ("react" in reaction) {
+        const id = allocateId(reaction.id, "react", used);
+        const condition = andExpression(parent, undefined);
+        steps.push({
+          id,
+          react: {
+            outcome: reaction.react.outcome,
+            on_outcome: reaction.react.on_outcome,
+          },
+          ...(condition === undefined ? {} : { if: condition }),
+        });
+        continue;
+      }
       if ("if" in reaction) {
         const positive = andExpression(parent, reaction.if.condition);
         const negative = andExpression(parent, `!(${unwrapExpression(reaction.if.condition)})`);

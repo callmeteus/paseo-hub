@@ -4,6 +4,7 @@ import type {
   OutputExecutor,
   OutputToolDefinition,
 } from "../../execution-capabilities/outputs.js";
+import { SlackAgentOutcomeSchema, type SlackAgentOutcome } from "./agent-block.js";
 
 const SlackEmojiNameSchema = z
   .string()
@@ -133,6 +134,198 @@ interface SlackReactionInput {
   channelId: string;
   messageTs: string;
   name: string;
+}
+
+/**
+ * Output type the workflow engine calls so a step can leave the reaction its
+ * declared outcome stands for, without launching an agent.
+ *
+ * The type is internal: no trigger grants it in `outputs`, and the model never
+ * sees a tool for it.
+ */
+export const SLACK_OUTCOME_REACTION_OUTPUT_TYPE = "slack.outcome_reaction";
+
+const SlackOutcomeReactionArgsSchema = z
+  .object({
+    outcome: SlackAgentOutcomeSchema,
+    /** One emoji name per outcome. An outcome left out keeps the message untouchable. */
+    marks: z.record(z.string().min(1), z.string().min(1)),
+  })
+  .strict();
+
+/**
+ * The internal tool description for the outcome reaction.
+ *
+ * The Hub calls this itself; a model never sees the tool.
+ */
+export const outcomeReactionOutputTool: OutputToolDefinition = {
+  name: "outcome_reaction",
+  description:
+    "Hub-internal. Applies the emoji one workflow step declared for an outcome on the message that owns this run, and removes the other outcome marks the same step declared.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      outcome: {
+        type: "string",
+        minLength: 1,
+        description: "Outcome whose emoji this step leaves on the message.",
+      },
+      marks: {
+        type: "object",
+        description: "Emoji name per outcome.",
+      },
+    },
+    required: ["outcome", "marks"],
+    additionalProperties: false,
+  },
+};
+
+/**
+ * Adds one reaction, ignoring the case where it is already there.
+ *
+ * Two boundaries can cover the same message, and a model may have reacted on its own
+ * before the Hub did.
+ *
+ * @param client - Workspace bot
+ * @param input - Reaction to add
+ * @returns Nothing.
+ */
+export async function addReactionOnce(
+  client: { addReaction(input: SlackReactionInput): Promise<void> },
+  input: SlackReactionInput,
+): Promise<void> {
+  try {
+    await client.addReaction(input);
+  } catch (error) {
+    if (!isDuplicateReaction(error)) throw error;
+  }
+}
+
+/**
+ * Removes one reaction, ignoring the case where it was never added.
+ *
+ * @param client - Workspace bot
+ * @param input - Reaction to remove
+ * @returns Nothing.
+ */
+export async function removeReactionIfPresent(
+  client: { removeReaction(input: SlackReactionInput): Promise<void> },
+  input: SlackReactionInput,
+): Promise<void> {
+  try {
+    await client.removeReaction(input);
+  } catch (error) {
+    if (!isMissingReaction(error)) throw error;
+  }
+}
+
+/**
+ * Reactions that cannot stay on a message once this run closes.
+ *
+ * The working mark always goes away. Every closing reaction the trigger configured is
+ * also a candidate for the mark an earlier run left behind, so a `pending` hourglass is
+ * cleared when a later run resolves. A check mark added by a model that ended a turn it
+ * did not finish cannot outlive an unresolved outcome either.
+ *
+ * @param input - Start mark, one reaction per declared outcome, and the mark this run adds
+ * @returns Marks to remove from each message this run covers
+ */
+export function closingMarksToClear(input: {
+  onStart?: string | undefined;
+  outcomes: Readonly<Record<string, string | undefined>>;
+  keep: string | undefined;
+}): Set<string> {
+  const marks = new Set(["eyes"]);
+  if (input.onStart !== undefined) marks.add(input.onStart);
+  for (const mark of Object.values(input.outcomes)) {
+    if (mark !== undefined) marks.add(mark);
+  }
+  if (input.keep === undefined || !DONE_REACTION_NAMES.has(input.keep)) {
+    for (const done of DONE_REACTION_NAMES) marks.add(done);
+  }
+  return marks;
+}
+
+/**
+ * Removes every mark in the set except the one this run is adding.
+ *
+ * @param client - Workspace bot
+ * @param target - Message and workspace the marks are on
+ * @param marks - Reactions that cannot stay
+ * @param keep - Reaction this run is about to add
+ * @returns Nothing.
+ */
+export async function clearReactionMarks(
+  client: { removeReaction(input: SlackReactionInput): Promise<void> },
+  target: Omit<SlackReactionInput, "name">,
+  marks: ReadonlySet<string>,
+  keep: string | undefined,
+): Promise<void> {
+  for (const mark of marks) {
+    if (mark === keep) continue;
+    await removeReactionIfPresent(client, { ...target, name: mark });
+  }
+}
+
+/**
+ * Leaves the emoji the outcome stands for and takes the other outcome marks off.
+ *
+ * The marks are the same map `lifecycle_reactions.on_outcome` uses, so a thread
+ * never shows two outcomes at once: the check mark cannot sit beside the hourglass,
+ * the warning, or the working eyes another run left before.
+ *
+ * @param client - Workspace bot
+ * @param target - Message and workspace the marks land on
+ * @param outcome - Outcome this step stands for
+ * @param marks - Emoji name per outcome
+ * @returns Nothing.
+ */
+export async function applyOutcomeMarks(
+  client: {
+    addReaction(input: SlackReactionInput): Promise<void>;
+    removeReaction(input: SlackReactionInput): Promise<void>;
+  },
+  target: Omit<SlackReactionInput, "name">,
+  outcome: SlackAgentOutcome,
+  marks: Readonly<Record<string, string>>,
+): Promise<void> {
+  const name = marks[outcome];
+
+  // An outcome the step did not name leaves the message as it is. Silence is not a mark.
+  if (name === undefined) return;
+
+  const marksToClear = closingMarksToClear({ outcomes: marks, keep: name });
+  await clearReactionMarks(client, target, marksToClear, name);
+  await addReactionOnce(client, { ...target, name });
+}
+
+/**
+ * Applies the outcome marks on the thread root of this run.
+ *
+ * @param options - Slack client that performs the reaction calls
+ * @returns Executor for the `slack.outcome_reaction` output
+ */
+export function createSlackOutcomeReactionExecutor(options: {
+  client: {
+    addReaction(input: SlackReactionInput): Promise<void>;
+    removeReaction(input: SlackReactionInput): Promise<void>;
+  };
+}): OutputExecutor {
+  return async function executeSlackOutcomeReaction(input) {
+    const args = SlackOutcomeReactionArgsSchema.parse(input.args);
+    const context = SlackReactOutputContextSchema.parse(input.outputContext);
+    await applyOutcomeMarks(
+      options.client,
+      {
+        organizationId: context.organizationId,
+        teamId: context.teamId,
+        channelId: context.channelId,
+        messageTs: context.threadTs ?? context.messageTs,
+      },
+      args.outcome,
+      args.marks,
+    );
+  };
 }
 
 /**

@@ -28,7 +28,13 @@ import { settleSlackPlanDecision } from "../../triggers/slack/interactivity.js";
 import { createSlackTriggerProvider } from "../../triggers/slack/provider.js";
 import { organizationBillingUrl } from "../../triggers/failure-notice.js";
 import { createSlackAttachmentResolver } from "../../triggers/slack/attachments.js";
-import { createSlackReactExecutor, reactOutputTool } from "../../triggers/slack/react.js";
+import {
+  createSlackOutcomeReactionExecutor,
+  createSlackReactExecutor,
+  outcomeReactionOutputTool,
+  reactOutputTool,
+  SLACK_OUTCOME_REACTION_OUTPUT_TYPE,
+} from "../../triggers/slack/react.js";
 import { outcomeReactionState } from "../../triggers/slack/outcome.js";
 import {
   noticeSlackElicitation,
@@ -345,6 +351,14 @@ export function createSlackRegistration(
         tool: reactOutputTool,
         available: outputContextProvider("slack"),
         execute: createSlackReactExecutor({ client: bot }),
+      },
+      {
+        // Hub calls this itself for a workflow reaction step. No trigger grants it,
+        // so the model never sees the tool.
+        type: SLACK_OUTCOME_REACTION_OUTPUT_TYPE,
+        tool: outcomeReactionOutputTool,
+        available: outputContextProvider("slack"),
+        execute: createSlackOutcomeReactionExecutor({ client: bot }),
       },
       {
         type: SLACK_READ_MESSAGES_OUTPUT_TYPE,

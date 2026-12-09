@@ -27,6 +27,7 @@ export interface DispatcherOptions {
   onWorkflowRunStarted?: DurableWorkflowEngineOptions["onWorkflowRunStarted"];
   onWorkflowRunTerminal?: DurableWorkflowEngineOptions["onWorkflowRunTerminal"];
   postSlackMessage?: DurableWorkflowEngineOptions["postSlackMessage"];
+  reactSlackMessage?: DurableWorkflowEngineOptions["reactSlackMessage"];
   interruptActiveConversationExecutions?: DurableWorkflowEngineOptions["interruptActiveConversationExecutions"];
   fetch?: DurableWorkflowEngineOptions["fetch"];
 }
@@ -77,6 +78,9 @@ export function createDispatcherWithEngine(options: DispatcherOptions): {
     ...(options.postSlackMessage === undefined
       ? {}
       : { postSlackMessage: options.postSlackMessage }),
+    ...(options.reactSlackMessage === undefined
+      ? {}
+      : { reactSlackMessage: options.reactSlackMessage }),
     ...(options.interruptActiveConversationExecutions === undefined
       ? {}
       : { interruptActiveConversationExecutions: options.interruptActiveConversationExecutions }),

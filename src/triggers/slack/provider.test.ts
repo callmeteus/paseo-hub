@@ -1348,6 +1348,137 @@ describe("Slack Phase 1 trigger provider", () => {
     assert.equal(match.conversation?.key, '["slack","T1","C1","1795611989.216289"]');
   });
 
+  it("starts a workflow from a thread signal that names the card app", async () => {
+    const database = createMemoryDatabase();
+    const { project, revision, store } = await createActiveProjectConfiguration(
+      database,
+      {
+        environments: [{ name: "slack-runner", kind: "daemon", daemon: "main", cwd: "/repo" }],
+        triggers: [
+          {
+            name: "card-closed",
+            on: "slack.thread_signal",
+            max_runtime: "1h",
+            filters: {
+              workspace: "T1",
+              channels: ["C1"],
+              from_users: ["UCARD"],
+              include_bots: true,
+              regex: ["(?i)changed the stage to Resolved"],
+            },
+            steps: [
+              {
+                id: "mark",
+                react: {
+                  outcome: "resolved",
+                  on_outcome: {
+                    resolved: "white_check_mark",
+                    pending: "hourglass_flowing_sand",
+                  },
+                },
+              },
+            ],
+          },
+        ],
+      },
+      { organizationId: "org-1" },
+    );
+    const provider = createSlackTriggerProvider({
+      configurationStoreForProject: () => store,
+      botUserIdForWorkspace: () => Promise.resolve("UBOT"),
+      client: new RecordingSlackClient(),
+    });
+    const result = await provider.match({
+      providerEventReceiptId: "11111111-1111-4111-8111-111111111121",
+      organizationId: "org-1",
+      projectId: project.id,
+      configurationRevisionId: revision.id,
+      resourceId: "T1",
+      source: "slack.thread_signal",
+      deliveryId: "slack-signal-Ev10",
+      receivedAt: new Date("2026-11-25T13:23:00Z"),
+      payload: {
+        type: "message",
+        channelId: "C1",
+        channelType: "channel",
+        threadTs: "1795611989.216289",
+        messageTs: "1795612980.000002",
+        text: "Ana changed the stage to Resolved",
+        authorId: "UCARD",
+        botId: "BCARD",
+        fromBot: true,
+      },
+    });
+    if (typeof result === "string") throw new Error(`signal was dropped: ${result}`);
+    assert.deepEqual(
+      result.map((match) => match.triggerName),
+      ["card-closed"],
+    );
+    const match = result[0];
+    if (!isAcceptedTriggerProviderMatch(match)) throw new Error("signal must be accepted");
+    assert.equal(match.interruptOnly, undefined);
+    assert.equal(match.outputContext.threadTs, "1795611989.216289");
+  });
+
+  it("leaves a thread signal from another bot or a person unmatched", async () => {
+    const database = createMemoryDatabase();
+    const { project, revision, store } = await createActiveProjectConfiguration(
+      database,
+      {
+        environments: [{ name: "slack-runner", kind: "daemon", daemon: "main", cwd: "/repo" }],
+        triggers: [
+          {
+            name: "card-closed",
+            on: "slack.thread_signal",
+            max_runtime: "1h",
+            filters: {
+              workspace: "T1",
+              channels: ["C1"],
+              from_users: ["UCARD"],
+              include_bots: true,
+              regex: ["(?i)changed the stage to Resolved"],
+            },
+            steps: [
+              {
+                id: "mark",
+                react: { outcome: "resolved", on_outcome: { resolved: "white_check_mark" } },
+              },
+            ],
+          },
+        ],
+      },
+      { organizationId: "org-1" },
+    );
+    const provider = createSlackTriggerProvider({
+      configurationStoreForProject: () => store,
+      botUserIdForWorkspace: () => Promise.resolve("UBOT"),
+      client: new RecordingSlackClient(),
+    });
+    const signal = (authorId: string) => ({
+      providerEventReceiptId: "11111111-1111-4111-8111-111111111122",
+      organizationId: "org-1",
+      projectId: project.id,
+      configurationRevisionId: revision.id,
+      resourceId: "T1",
+      source: "slack.thread_signal",
+      deliveryId: `slack-signal-${authorId}`,
+      receivedAt: new Date("2026-11-25T13:23:00Z"),
+      payload: {
+        type: "message",
+        channelId: "C1",
+        channelType: "channel",
+        threadTs: "1795611989.216289",
+        messageTs: "1795612980.000003",
+        text: "Ana changed the stage to Resolved",
+        authorId,
+        fromBot: true,
+      },
+    });
+
+    assert.equal(await provider.match(signal("UOTHERBOT")), "trigger_filters_rejected");
+    assert.equal(await provider.match(signal("UHUMAN")), "trigger_filters_rejected");
+  });
+
   it("resumes a failed thread when a person replies and ignores a bot", async () => {
     const database = createMemoryDatabase();
     const { project, revision, store } = await createActiveProjectConfiguration(

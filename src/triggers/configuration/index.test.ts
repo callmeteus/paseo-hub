@@ -38,6 +38,13 @@ function reportsScheduledRequiredInput(error: unknown): boolean {
   );
 }
 
+function reportsMissingOutcomeMark(error: unknown): boolean {
+  return (
+    error instanceof TriggerDocumentError &&
+    error.issues.some(({ message }) => /needs a reaction for resolved/u.test(message))
+  );
+}
+
 function reportsEmptyTitle(error: unknown): boolean {
   return (
     error instanceof TriggerDocumentError &&
@@ -111,6 +118,66 @@ describe("self-contained trigger documents", () => {
         .background,
       background ?? false,
     );
+  });
+
+  it("compiles a reaction step that runs without an agent", () => {
+    const document = [
+      "name: card-stage",
+      "enabled: true",
+      "on:",
+      "  slack.thread_signal:",
+      "    filters:",
+      '      from_users: ["UCARD"]',
+      "      include_bots: true",
+      "      regex:",
+      '        - "(?i)changed the stage to Resolved"',
+      "run:",
+      "  target:",
+      '    daemon: "*"',
+      "    cwd: /workspace",
+      "  reactions:",
+      "    - id: mark",
+      "      react:",
+      "        outcome: resolved",
+      "        on_outcome:",
+      "          resolved: white_check_mark",
+      "          pending: hourglass_flowing_sand",
+      "",
+    ].join("\n");
+    const compiled = compileTriggerDocument(document);
+    const step = compiled.events[0]?.steps[0];
+    assert.deepEqual(step?.react, {
+      outcome: "resolved",
+      onOutcome: {
+        resolved: "white_check_mark",
+        pending: "hourglass_flowing_sand",
+      },
+    });
+    // A static step carries no prompt, so nothing launches an agent for it.
+    assert.deepEqual(step?.allowOutputs, []);
+  });
+
+  it("rejects a reaction step with no emoji for its own outcome", () => {
+    const document = [
+      "name: card-stage",
+      "enabled: true",
+      "on:",
+      "  slack.thread_signal:",
+      "    filters:",
+      '      from_users: ["UCARD"]',
+      "run:",
+      "  target:",
+      '    daemon: "*"',
+      "    cwd: /workspace",
+      "  reactions:",
+      "    - id: mark",
+      "      react:",
+      "        outcome: resolved",
+      "        on_outcome:",
+      "          pending: hourglass_flowing_sand",
+      "",
+    ].join("\n");
+    assert.throws(() => compileTriggerDocument(document), reportsMissingOutcomeMark);
   });
 
   it("keeps the daemon model router on the agent and rejects an unknown key", () => {
