@@ -69,7 +69,7 @@ describe("Slack agent surface", () => {
     });
   });
 
-  it("rotates the stream at 9 minutes and renews processing after 50", async () => {
+  it("rotates the stream at 8 minutes and renews processing after 50", async () => {
     let now = 1_000_000;
     setSlackAgentClockForTests(() => now);
     const { client, calls } = surfaceClient();
@@ -424,6 +424,39 @@ describe("Slack agent surface", () => {
       .flatMap((call) => call.input.chunks ?? []);
     assert.equal(reopened.find((chunk) => chunk.id === "build")?.status, "pending");
     assert.equal(reopened.find((chunk) => chunk.id === "send")?.status, "error");
+  });
+
+  it("closes the card from the beat before Slack's ten-minute limit", async () => {
+    vi.useFakeTimers();
+    try {
+      let now = 1_000_000;
+      setSlackAgentClockForTests(() => now);
+      const { client, calls } = surfaceClient();
+      bindSlackAgentClient(client);
+      const block = { display: "timeline" as const };
+      const launch = context(block);
+      assert.equal(await beginSlackAgentRun(client, runTarget(block)), "agent");
+      await runTool(
+        client,
+        "slack.agent.stage",
+        { id: "build", title: "Compilando o backend", status: "in_progress" },
+        launch,
+      );
+
+      now += 8 * MINUTE + 1_000;
+      await vi.advanceTimersByTimeAsync(8 * MINUTE);
+
+      const stopped = calls.filter((call) => call.method === "stop");
+      assert.equal(stopped.length, 1);
+      assert.equal(stopped[0]?.input.sessionStatus, "processing");
+      const failed = calls
+        .filter((call) => call.method === "start" || call.method === "append")
+        .flatMap((call) => call.input.chunks ?? [])
+        .some((chunk) => chunk.status === "error");
+      assert.equal(failed, false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("sends the channel recipient and omits it for a direct message", async () => {

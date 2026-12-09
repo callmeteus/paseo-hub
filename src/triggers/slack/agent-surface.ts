@@ -27,7 +27,14 @@ import {
 } from "./feedback.js";
 import { forgetSlackReplies, resetSlackRepliesForTests, takeSlackReply } from "./last-reply.js";
 
-const STREAM_ROTATE_AFTER_MS = 9 * 60 * 1000;
+/**
+ * When the card is closed and a new one opened, so the stream never reaches Slack's limit.
+ *
+ * Slack finalizes a stream ten minutes after it starts and turns every row still in
+ * `pending` or `in_progress` into `error`, which reads as a warning on a step that was fine.
+ * Closing before that keeps the icon honest.
+ */
+const STREAM_ROTATE_AFTER_MS = 8 * 60 * 1000;
 const PROCESSING_RENEW_AFTER_MS = 50 * 60 * 1000;
 /** A section block holds 3000 characters. The cut leaves room for the boundary. */
 const SECTION_TEXT_LIMIT = 2_900;
@@ -1158,6 +1165,31 @@ async function flushProgress(
 }
 
 /**
+ * Closes a card that has been open long enough, before Slack's own limit closes it.
+ *
+ * Slack ends a stream ten minutes after it starts and marks every row that is still
+ * `pending` or `in_progress` as `error`, so a silent run would show a warning on a step that
+ * never failed. The beat closes the card with the session still `processing`, and the next
+ * output opens the following one from the same tasks.
+ *
+ * @param api - Agent surface calls of the workspace bot
+ * @param book - The thread book
+ * @param target - Channel and thread of the run
+ * @returns Nothing
+ */
+async function rotateExpiredStreams(
+  api: SlackAgentApi,
+  book: ThreadBook,
+  target: SlackAgentRunTarget,
+): Promise<void> {
+  for (const stream of streamsFor(target)) {
+    if (stream.ts === undefined || stream.openedAt === undefined) continue;
+    if (clock() - stream.openedAt < STREAM_ROTATE_AFTER_MS) continue;
+    await closeStream(api, target, stream, "processing");
+  }
+}
+
+/**
  * Refreshes the running row with the time it has been open.
  *
  * @param api - Agent surface calls of the workspace bot
@@ -1810,6 +1842,9 @@ function startProcessingHeartbeat(
   stopProcessingHeartbeat(book);
   const beat = setInterval(() => {
     refreshProgress(api, book, target);
+    rotateExpiredStreams(api, book, target).catch((error: unknown) => {
+      reportSlackFailure(error, "slack.agent.stream.rotate", target);
+    });
     refreshProcessing(api, book, target).catch((error: unknown) => {
       reportSlackFailure(error, "slack.agent.session.heartbeat", target);
     });
