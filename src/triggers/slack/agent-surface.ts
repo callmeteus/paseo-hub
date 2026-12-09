@@ -30,6 +30,13 @@ const STREAM_ROTATE_AFTER_MS = 9 * 60 * 1000;
 const PROCESSING_RENEW_AFTER_MS = 50 * 60 * 1000;
 /** A section block holds 3000 characters. The cut leaves room for the boundary. */
 const SECTION_TEXT_LIMIT = 2_900;
+/**
+ * How often the native "working" indicator is renewed while a run is in flight.
+ *
+ * Slack drops the indicator when nothing renews it, and a run can spend minutes reading
+ * before its first surface output. The beat is what keeps the thread from looking dead.
+ */
+const PROCESSING_HEARTBEAT_MS = 60 * 1000;
 
 const RUN_FALLBACK_ERRORS = new Set(["missing_scope", "feature_disabled", "not_authorized"]);
 const TOOL_SOFT_ERRORS = new Set(["missing_scope", "feature_disabled", "not_agent_app"]);
@@ -177,6 +184,10 @@ interface ThreadBook {
   codeChannelId: string | undefined;
   /** `missing_scope` or `not_agent_channel` already answered. The thread stream stays. */
   codeChannelSkipped: boolean;
+  /** Renews the native indicator while a run is in flight. Absent when no run is open. */
+  heartbeat: ReturnType<typeof setInterval> | undefined;
+  /** The card the last run of this thread left, which the next run reopens. */
+  lastStream: ExecutionStream | undefined;
 }
 
 interface ExecutionStream {
@@ -238,6 +249,7 @@ export function bindSlackAgentClient(client: SlackBotClient): void {
 
 /** Clears the in-memory books. Tests call this so one case cannot see another case's stream. */
 export function resetSlackAgentSurfaceForTests(): void {
+  for (const book of threads.values()) stopProcessingHeartbeat(book);
   threads.clear();
   streams.clear();
   stoppedThreads.clear();
@@ -262,6 +274,9 @@ export function setSlackAgentClockForTests(now: () => number): void {
  * A missing scope, a disabled agent-tasks feature, or `not_authorized` marks the thread as
  * fallback. The caller then shows the legacy assistant status. Any other failure is reported
  * and the tools may still try the stream.
+ *
+ * A run that opens the session also carries the plan the thread already had, so the card it
+ * publishes later shows the whole plan instead of starting from an empty list.
  *
  * @param client - Workspace bot
  * @param target - Channel, thread, and the block copied onto the run
@@ -305,6 +320,7 @@ export async function beginSlackAgentRun(
     return "agent";
   }
   book.processingAt = clock();
+  startProcessingHeartbeat(api, book, target);
   await sendConfiguredPrompts(api, target);
   return "agent";
 }
@@ -338,6 +354,8 @@ export async function finishSlackAgentRun(
   const book = threads.get(threadKey(target));
   // The run is over, so a reply no finish consumed can never take the buttons now.
   forgetSlackReplies(threadKey(target));
+  // Nothing may renew the indicator after this point either.
+  stopProcessingHeartbeat(book);
   if (book?.fallback === true) {
     if (kind === "failure") throw new Error("Slack agent surface is unavailable");
     return;
@@ -463,6 +481,8 @@ async function closeStoppedSlackSession(key: string): Promise<void> {
   if (book === undefined || client === undefined) return;
   const api = agentApi(client);
   if (api === undefined) return;
+  // The person stopped the run, so the indicator must stay off.
+  stopProcessingHeartbeat(book);
   const target: SlackAgentRunTarget = {
     organizationId: book.organizationId,
     teamId: book.teamId,
@@ -1403,13 +1423,16 @@ async function deliver(
     clock() - stream.openedAt >= STREAM_ROTATE_AFTER_MS;
   if (expired) await closeStream(api, target, stream, "processing");
   if (stream.ts === undefined) {
+    // A card opened for the first time carries the plan the thread already had, closed steps
+    // included. A rotation is the same card, so it only resends what is still running.
+    const firstOpen = stream.openedAt === undefined;
     const started = await api.startAgentStream({
       organizationId: target.organizationId,
       teamId: target.teamId,
       channelId: target.channelId,
       threadTs: target.threadTs,
       taskDisplayMode: stream.display,
-      chunks: openingChunks(stream, chunks),
+      chunks: openingChunks(stream, chunks, firstOpen),
       ...recipients(target, book),
     });
     refuseOrThrow(started);
@@ -1431,11 +1454,18 @@ async function deliver(
 
 /**
  * A new stream does not keep the tasks from the message Slack just closed.
- * Resend the ones that are still running, then the chunks for this call.
+ * Resend the plan, then the chunks for this call.
+ *
+ * @param stream - The execution's stream
+ * @param delta - Chunks this call is publishing
+ * @param includeClosedTasks - True for a card opened for the first time, so a reopened plan
+ * keeps its closed steps; false for a rotation, which only resends what is still running
+ * @returns Chunks that open the stream
  */
 function openingChunks(
   stream: ExecutionStream,
   delta: readonly SlackStreamChunk[],
+  includeClosedTasks: boolean,
 ): SlackStreamChunk[] {
   const chunks: SlackStreamChunk[] = [];
   if (stream.display === "plan" && stream.planTitle !== undefined) {
@@ -1445,7 +1475,7 @@ function openingChunks(
     delta.flatMap((chunk) => (chunk.type === "task_update" ? [chunk.id] : [])),
   );
   for (const task of stream.tasks.values()) {
-    if (task.status === "complete" || task.status === "error") continue;
+    if (!includeClosedTasks && (task.status === "complete" || task.status === "error")) continue;
     if (replaced.has(task.id)) continue;
     chunks.push(taskChunk(task));
   }
@@ -1453,14 +1483,19 @@ function openingChunks(
   return chunks;
 }
 
-async function renewProcessing(
+/**
+ * Sets the native "working" indicator again and records when it happened.
+ *
+ * @param api - Agent surface calls of the workspace bot
+ * @param book - The thread whose run is in flight
+ * @param target - Channel and thread of the run
+ * @returns Nothing
+ */
+async function refreshProcessing(
   api: SlackAgentApi,
   book: ThreadBook,
   target: SlackAgentRunTarget,
 ): Promise<void> {
-  if (book.processingAt !== undefined && clock() - book.processingAt <= PROCESSING_RENEW_AFTER_MS) {
-    return;
-  }
   const renewed = await api.setAgentSessionStatus({
     organizationId: target.organizationId,
     teamId: target.teamId,
@@ -1470,6 +1505,64 @@ async function renewProcessing(
   });
   refuseOrThrow(renewed);
   book.processingAt = clock();
+}
+
+/**
+ * Renews the indicator on a delivery, when enough time has passed since the last renewal.
+ *
+ * @param api - Agent surface calls of the workspace bot
+ * @param book - The thread whose run is in flight
+ * @param target - Channel and thread of the run
+ * @returns Nothing
+ */
+async function renewProcessing(
+  api: SlackAgentApi,
+  book: ThreadBook,
+  target: SlackAgentRunTarget,
+): Promise<void> {
+  if (book.processingAt !== undefined && clock() - book.processingAt <= PROCESSING_RENEW_AFTER_MS) {
+    return;
+  }
+  await refreshProcessing(api, book, target);
+}
+
+/**
+ * Keeps the indicator alive while the run works, without waiting for a surface output.
+ *
+ * Slack drops the status on its own, and the model can spend minutes reading before it
+ * publishes. A failing beat is reported and the next one still runs.
+ *
+ * @param api - Agent surface calls of the workspace bot
+ * @param book - The thread whose run is in flight
+ * @param target - Channel and thread of the run
+ * @returns Nothing
+ */
+function startProcessingHeartbeat(
+  api: SlackAgentApi,
+  book: ThreadBook,
+  target: SlackAgentRunTarget,
+): void {
+  stopProcessingHeartbeat(book);
+  const beat = setInterval(() => {
+    refreshProcessing(api, book, target).catch((error: unknown) => {
+      reportSlackFailure(error, "slack.agent.session.heartbeat", target);
+    });
+  }, PROCESSING_HEARTBEAT_MS);
+  // The beat must never be the only reason the process stays alive.
+  beat.unref();
+  book.heartbeat = beat;
+}
+
+/**
+ * Stops the indicator heartbeat.
+ *
+ * @param book - The thread whose run ended, when it has a book
+ * @returns Nothing
+ */
+function stopProcessingHeartbeat(book: ThreadBook | undefined): void {
+  if (book?.heartbeat === undefined) return;
+  clearInterval(book.heartbeat);
+  book.heartbeat = undefined;
 }
 
 async function closeStream(
@@ -1621,18 +1714,30 @@ function taskChunk(task: TaskState): SlackStreamChunk {
   };
 }
 
+/**
+ * The stream of one execution, created on first use.
+ *
+ * The card belongs to the execution, so a run that resumes the thread opens a new one. It
+ * starts from the plan the thread's last card had, which is how the steps stay in one list.
+ *
+ * @param executionId - Run that owns the stream
+ * @param target - Channel and thread of the run
+ * @returns The execution's stream
+ */
 function executionStream(executionId: string, target: SlackAgentRunTarget): ExecutionStream {
   const existing = streams.get(executionId);
   if (existing !== undefined) return existing;
+  const carried = threads.get(threadKey(target))?.lastStream;
   const created: ExecutionStream = {
     executionId,
     threadKey: threadKey(target),
     display: target.block.display,
-    planTitle: target.block.display === "plan" ? target.block.plan_title : undefined,
+    planTitle:
+      target.block.display === "plan" ? (target.block.plan_title ?? carried?.planTitle) : undefined,
     ts: undefined,
     openedAt: undefined,
-    tasks: new Map(),
-    explicitTaskIds: new Set(),
+    tasks: new Map(carried?.tasks),
+    explicitTaskIds: new Set(carried?.explicitTaskIds),
     assistantTextMode: target.block.assistant_text ?? "all",
     assistantText: new Map(),
     lastAssistantMessageId: undefined,
@@ -1649,8 +1754,12 @@ function streamsFor(target: SlackAgentRunTarget): ExecutionStream[] {
 
 function forgetStreams(target: SlackAgentRunTarget): void {
   const key = threadKey(target);
+  const book = threads.get(key);
   for (const [executionId, stream] of streams) {
-    if (stream.threadKey === key) streams.delete(executionId);
+    if (stream.threadKey !== key) continue;
+    // The next run of this thread reopens what this one left on screen.
+    if (book !== undefined && stream.tasks.size > 0) book.lastStream = stream;
+    streams.delete(executionId);
   }
 }
 
@@ -1686,6 +1795,8 @@ function bookFor(target: SlackAgentRunTarget): ThreadBook {
     agentClosed: false,
     codeChannelId: undefined,
     codeChannelSkipped: false,
+    heartbeat: undefined,
+    lastStream: undefined,
   };
   threads.set(key, created);
   return created;
