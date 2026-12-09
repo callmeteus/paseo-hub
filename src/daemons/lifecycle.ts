@@ -2447,7 +2447,7 @@ async function buildCreateAgentOptions(
       : { thinkingOptionId: intent.agent.thinkingOptionId }),
     ...providerOptionsFor(intent),
     cwd: intent.environment.cwd,
-    env: buildAgentEnv(intent, materializedEnv),
+    env: buildAgentEnv(intent, materializedEnv, hubExecutionEnv),
     mcpServers: {
       hub: buildExecutionCapabilityMcpServer(hubExecutionEnv),
     },
@@ -2495,15 +2495,32 @@ export function executionWorkspaceTitle(
   return title.slice(0, MAX_EXPLICIT_AGENT_TITLE_CHARS).trim();
 }
 
-function buildAgentEnv(
+export function buildAgentEnv(
   intent: LaunchMachineIntent,
   materializedEnv: Readonly<Record<string, string>>,
+  hubExecutionEnv: {
+    executionId: string;
+    completionToken: string;
+    publicBaseUrl: string;
+  },
 ): Record<string, string> {
   return {
     ...materializedEnv,
     PASEO_AGENT_PROVIDER: intent.agent.provider,
     ...(intent.agent.mode === undefined ? {} : { PASEO_AGENT_MODE: intent.agent.mode }),
     PASEO_HUB_CONFIG_JSON: JSON.stringify(intent.hubConfig),
+    // A background process the run starts (a follow script, a watcher) can move a
+    // stage of this run through the execution-scoped output door without waking the
+    // model. The token is the same one the agent already carries in its MCP config,
+    // so this widens the environment, not the permission: the door validates the
+    // output allowlist, the argument schema and the denial list exactly like a tool
+    // call. These come last so an authored env file cannot replace them.
+    PASEO_HUB_EXECUTION_ID: hubExecutionEnv.executionId,
+    PASEO_HUB_EXECUTION_TOKEN: hubExecutionEnv.completionToken,
+    PASEO_HUB_EXECUTION_OUTPUTS_URL: new URL(
+      `/agent-executions/${encodeURIComponent(hubExecutionEnv.executionId)}/outputs`,
+      hubExecutionEnv.publicBaseUrl,
+    ).toString(),
   };
 }
 
