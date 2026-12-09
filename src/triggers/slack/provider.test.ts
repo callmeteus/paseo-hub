@@ -1433,6 +1433,8 @@ describe("Slack Phase 1 trigger provider", () => {
       "org-1:T1:add:eyes",
       // The run is done, so the working mark goes away before the check mark lands.
       "org-1:T1:remove:eyes",
+      // A closing reaction an earlier run left behind never survives this one.
+      "org-1:T1:remove:hourglass_flowing_sand",
       "org-1:T1:add:white_check_mark",
     ]);
   });
@@ -1501,6 +1503,66 @@ describe("Slack Phase 1 trigger provider", () => {
       "org-1:T1:remove:check",
       "org-1:T1:add:warning",
     ]);
+  });
+
+  it("keeps only the check when a later run on the thread declares resolved", async () => {
+    const rootTs = "1700000000.000001";
+    const mentionTs = "1700000005.000002";
+    const run = await providerWithReactions(
+      { on_outcome: { resolved: "white_check_mark", pending: "hourglass_flowing_sand" } },
+      { threadTs: rootTs, messageTs: rootTs },
+    );
+
+    // Run 1 is the card that opened the thread and ended waiting on the person.
+    await run.provider.onAgentExecutionCompleted?.(
+      run.triggerContext,
+      run.outputContext,
+      { status: "succeeded" },
+      outcomeState("pending"),
+    );
+    assert.deepEqual(run.client.visibleReactions("C1", rootTs), ["hourglass_flowing_sand"]);
+
+    // Run 2 answers a new mention on that same thread and finishes the case.
+    const resumed = (
+      await run.provider.match(
+        external(run.projectId, run.revisionId, { threadTs: rootTs, messageTs: mentionTs }),
+      )
+    )[0];
+    if (!isAcceptedTriggerProviderMatch(resumed)) throw new Error("expected accepted match");
+    await run.provider.onAgentExecutionCompleted?.(
+      resumed.triggerContext,
+      resumed.outputContext,
+      { status: "succeeded" },
+      outcomeState("resolved"),
+    );
+
+    // The thread keeps the mark of the last run that finished, so the hourglass is gone.
+    assert.deepEqual(run.client.visibleReactions("C1", rootTs), ["white_check_mark"]);
+    assert.deepEqual(run.client.visibleReactions("C1", mentionTs), ["white_check_mark"]);
+  });
+
+  it("takes the check off the thread when the next run is still pending", async () => {
+    const rootTs = "1700000000.000001";
+    const run = await providerWithReactions(
+      { on_outcome: { resolved: "white_check_mark", pending: "hourglass_flowing_sand" } },
+      { threadTs: rootTs, messageTs: rootTs },
+    );
+    await run.provider.onAgentExecutionCompleted?.(
+      run.triggerContext,
+      run.outputContext,
+      { status: "succeeded" },
+      outcomeState("resolved"),
+    );
+    assert.deepEqual(run.client.visibleReactions("C1", rootTs), ["white_check_mark"]);
+
+    // The case comes back, and the check cannot stay next to the hourglass.
+    await run.provider.onAgentExecutionCompleted?.(
+      run.triggerContext,
+      run.outputContext,
+      { status: "succeeded" },
+      outcomeState("pending"),
+    );
+    assert.deepEqual(run.client.visibleReactions("C1", rootTs), ["hourglass_flowing_sand"]);
   });
 
   it("never applies the check mark when the execution failed after declaring resolved", async () => {
@@ -1745,11 +1807,18 @@ function inputMarkerConfiguration() {
  * a mention so the lifecycle hooks can be called directly.
  *
  * @param reactions - The `lifecycle_reactions` block under test
- * @returns Provider, client and the contexts one execution passes around
+ * @param overrides - Message and thread of the triggering mention, when the test needs them
+ * @returns Provider, client, the identifiers of the matched configuration, and the
+ * contexts one execution passes around
  */
-async function providerWithReactions(reactions: Record<string, unknown>): Promise<{
+async function providerWithReactions(
+  reactions: Record<string, unknown>,
+  overrides: { threadTs?: string | null; messageTs?: string } = {},
+): Promise<{
   provider: ReturnType<typeof createSlackTriggerProvider>;
   client: RecordingSlackClient;
+  projectId: string;
+  revisionId: string;
   triggerContext: SlackTriggerContext;
   outputContext: SlackOutputContext;
 }> {
@@ -1767,12 +1836,14 @@ async function providerWithReactions(reactions: Record<string, unknown>): Promis
     client,
     billingUrlForOrganization: async () => "https://hub.test/billing",
   });
-  const result = await provider.match(external(project.id, revision.id));
+  const result = await provider.match(external(project.id, revision.id, overrides));
   const match = result[0];
   if (!isAcceptedTriggerProviderMatch(match)) throw new Error("expected accepted match");
   return {
     provider,
     client,
+    projectId: project.id,
+    revisionId: revision.id,
     triggerContext: match.triggerContext,
     outputContext: match.outputContext,
   };
@@ -1828,6 +1899,8 @@ function external(
 
 class RecordingSlackClient implements SlackBotClient {
   reactions: string[] = [];
+  /** Reactions Slack would still show on each message, keyed by channel and ts. */
+  visible = new Map<string, Set<string>>();
   statuses: Array<{ channelId: string; threadTs: string; status: string }> = [];
   agentSessions: Array<{ status: string; title?: string | undefined }> = [];
   messages: Array<{
@@ -1909,16 +1982,56 @@ class RecordingSlackClient implements SlackBotClient {
     return Promise.resolve();
   }
 
-  addReaction(input: { organizationId: string; teamId: string; name: string }): Promise<void> {
+  addReaction(input: {
+    organizationId: string;
+    teamId: string;
+    channelId: string;
+    messageTs: string;
+    name: string;
+  }): Promise<void> {
     this.reactions.push(`${input.organizationId}:${input.teamId}:add:${input.name}`);
     if (this.options.failAddReaction === input.name)
       return Promise.reject(new Error("slack add reaction failed"));
+    this.messageReactions(input).add(input.name);
     return Promise.resolve();
   }
 
-  removeReaction(input: { organizationId: string; teamId: string; name: string }): Promise<void> {
+  removeReaction(input: {
+    organizationId: string;
+    teamId: string;
+    channelId: string;
+    messageTs: string;
+    name: string;
+  }): Promise<void> {
     this.reactions.push(`${input.organizationId}:${input.teamId}:remove:${input.name}`);
+    this.messageReactions(input).delete(input.name);
     return Promise.resolve();
+  }
+
+  /**
+   * Reactions still on one message, the way the thread shows them.
+   *
+   * @param channelId - Channel holding the message
+   * @param messageTs - Slack ts of the message
+   * @returns Sorted emoji names left on that message
+   */
+  visibleReactions(channelId: string, messageTs: string): string[] {
+    return [...(this.visible.get(`${channelId}:${messageTs}`) ?? [])].sort();
+  }
+
+  /**
+   * Set of reactions carried by one message, created on first use.
+   *
+   * @param input - Any reaction call for that message
+   * @returns The mutable set the call updates
+   */
+  private messageReactions(input: { channelId: string; messageTs: string }): Set<string> {
+    const key = `${input.channelId}:${input.messageTs}`;
+    const marks = this.visible.get(key);
+    if (marks !== undefined) return marks;
+    const created = new Set<string>();
+    this.visible.set(key, created);
+    return created;
   }
   lookupUserName(input: { userId: string }): Promise<string | undefined> {
     this.userLookups.push(input.userId);
