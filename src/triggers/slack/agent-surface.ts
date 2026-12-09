@@ -177,6 +177,8 @@ interface TaskState {
   details?: string | undefined;
   output?: string | undefined;
   sources?: SlackStreamSource[] | undefined;
+  /** Set when the Hub closed this row as failed because the run died, not the step. */
+  failedByHub?: boolean | undefined;
 }
 
 interface ThreadBook {
@@ -1866,7 +1868,10 @@ async function markInProgressFailed(
 ): Promise<void> {
   const failing = [...stream.tasks.values()].filter((task) => task.status === "in_progress");
   if (failing.length === 0) return;
-  for (const task of failing) task.status = "error";
+  for (const task of failing) {
+    task.status = "error";
+    task.failedByHub = true;
+  }
   if (stream.ts === undefined) return;
   const marked = await api.appendAgentStream({
     organizationId: target.organizationId,
@@ -2002,7 +2007,7 @@ function executionStream(executionId: string, target: SlackAgentRunTarget): Exec
       target.block.display === "plan" ? (target.block.plan_title ?? carried?.planTitle) : undefined,
     ts: undefined,
     openedAt: undefined,
-    tasks: new Map(carried?.tasks),
+    tasks: carriedTasks(carried),
     explicitTaskIds: new Set(carried?.explicitTaskIds),
     assistantTextMode: target.block.assistant_text ?? "all",
     progress: { next: 0, open: undefined, pending: [], timer: undefined, lastSentAt: 0 },
@@ -2012,6 +2017,27 @@ function executionStream(executionId: string, target: SlackAgentRunTarget): Exec
   };
   streams.set(executionId, created);
   return created;
+}
+
+/**
+ * The steps a resumed run starts from.
+ *
+ * A row the Hub closed as failed belonged to the run that died, so it comes back as pending
+ * instead of a warning this attempt did not earn. A step the model itself failed keeps its
+ * error.
+ *
+ * @param carried - The card the thread's last run left, when it had one
+ * @returns The task map of the new stream
+ */
+function carriedTasks(carried: ExecutionStream | undefined): Map<string, TaskState> {
+  const tasks = new Map<string, TaskState>();
+  for (const [id, task] of carried?.tasks ?? []) {
+    tasks.set(
+      id,
+      task.failedByHub === true ? { ...task, status: "pending", failedByHub: false } : task,
+    );
+  }
+  return tasks;
 }
 
 function streamsFor(target: SlackAgentRunTarget): ExecutionStream[] {

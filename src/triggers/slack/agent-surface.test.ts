@@ -388,6 +388,44 @@ describe("Slack agent surface", () => {
     }
   });
 
+  it("reopens a step the Hub closed as failed as pending, keeping the model's own error", async () => {
+    const { client, calls } = surfaceClient();
+    const block = { display: "timeline" as const };
+    const launch = context(block);
+    const target = runTarget(block);
+    assert.equal(await beginSlackAgentRun(client, target), "agent");
+    await runTool(
+      client,
+      "slack.agent.stage",
+      { id: "build", title: "Compilando o backend", status: "in_progress" },
+      launch,
+    );
+    await runTool(
+      client,
+      "slack.agent.tool",
+      { id: "send", title: "Enviando o backend", status: "error" },
+      launch,
+    );
+    await finishSlackAgentRun(client, target, "failure");
+
+    const closed = calls.length;
+    assert.equal(await beginSlackAgentRun(client, target), "agent");
+    await runTool(
+      client,
+      "slack.agent.stage",
+      { id: "next", title: "Tentando de novo", status: "in_progress" },
+      launch,
+      { executionId: "exec-2" },
+    );
+
+    const reopened = calls
+      .slice(closed)
+      .filter((call) => call.method === "start" || call.method === "append")
+      .flatMap((call) => call.input.chunks ?? []);
+    assert.equal(reopened.find((chunk) => chunk.id === "build")?.status, "pending");
+    assert.equal(reopened.find((chunk) => chunk.id === "send")?.status, "error");
+  });
+
   it("sends the channel recipient and omits it for a direct message", async () => {
     const channel = surfaceClient();
     await runTool(
