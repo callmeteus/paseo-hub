@@ -34,8 +34,6 @@ const PROCESSING_RENEW_AFTER_MS = 50 * 60 * 1000;
  * before its first surface output. The beat is what keeps the thread from looking dead.
  */
 const PROCESSING_HEARTBEAT_MS = 60 * 1000;
-/** The thread's card is parked under this prefix until an execution claims it. */
-const PENDING_STREAM_PREFIX = "pending:";
 
 const RUN_FALLBACK_ERRORS = new Set(["missing_scope", "feature_disabled", "not_authorized"]);
 const TOOL_SOFT_ERRORS = new Set(["missing_scope", "feature_disabled", "not_agent_app"]);
@@ -271,8 +269,8 @@ export function setSlackAgentClockForTests(now: () => number): void {
  * fallback. The caller then shows the legacy assistant status. Any other failure is reported
  * and the tools may still try the stream.
  *
- * A run that opens the session also reopens the card the thread already had, so the plan of a
- * resumed run is on screen before the model publishes anything.
+ * A run that opens the session also carries the plan the thread already had, so the card it
+ * publishes later shows the whole plan instead of starting from an empty list.
  *
  * @param client - Workspace bot
  * @param target - Channel, thread, and the block copied onto the run
@@ -318,7 +316,6 @@ export async function beginSlackAgentRun(
   book.processingAt = clock();
   startProcessingHeartbeat(api, book, target);
   await sendConfiguredPrompts(api, target);
-  await reopenThreadCard(api, book, target);
   return "agent";
 }
 
@@ -1624,24 +1621,16 @@ function taskChunk(task: TaskState): SlackStreamChunk {
 /**
  * The stream of one execution, created on first use.
  *
- * A card reopened at the start of the run is parked under the thread key. The first output of
- * the execution adopts it, so the plan and the new steps are the same message.
+ * The card belongs to the execution, so a run that resumes the thread opens a new one. It
+ * starts from the plan the thread's last card had, which is how the steps stay in one list.
  *
- * @param executionId - Run that owns the stream, or the thread key for the parked card
+ * @param executionId - Run that owns the stream
  * @param target - Channel and thread of the run
  * @returns The execution's stream
  */
 function executionStream(executionId: string, target: SlackAgentRunTarget): ExecutionStream {
   const existing = streams.get(executionId);
   if (existing !== undefined) return existing;
-  const parkedKey = pendingStreamKey(threadKey(target));
-  const parked = executionId === parkedKey ? undefined : streams.get(parkedKey);
-  if (parked !== undefined) {
-    streams.delete(parkedKey);
-    parked.executionId = executionId;
-    streams.set(executionId, parked);
-    return parked;
-  }
   const carried = threads.get(threadKey(target))?.lastStream;
   const created: ExecutionStream = {
     executionId,
@@ -1660,32 +1649,6 @@ function executionStream(executionId: string, target: SlackAgentRunTarget): Exec
   };
   streams.set(executionId, created);
   return created;
-}
-
-/**
- * Reopens the card the thread already had, so a resumed run shows the plan before it publishes.
- *
- * A thread whose last card had nothing on it gets no new card: an empty one would be noise.
- *
- * @param api - Agent surface calls of the workspace bot
- * @param book - The thread that just opened a session
- * @param target - Channel and thread of the run
- * @returns Nothing
- */
-async function reopenThreadCard(
-  api: SlackAgentApi,
-  book: ThreadBook,
-  target: SlackAgentRunTarget,
-): Promise<void> {
-  const carried = book.lastStream;
-  if (carried === undefined) return;
-  const stream = executionStream(pendingStreamKey(book.key), target);
-  if (stream.tasks.size === 0 && stream.planTitle === undefined) return;
-  try {
-    await deliver(api, book, target, stream, []);
-  } catch (error) {
-    reportSlackFailure(error, "slack.agent.stream.reopen", target);
-  }
 }
 
 function streamsFor(target: SlackAgentRunTarget): ExecutionStream[] {
@@ -1791,16 +1754,6 @@ function choicesForFinish(
 
 function threadKey(input: { teamId: string; channelId: string; threadTs: string }): string {
   return `${input.teamId}\0${input.channelId}\0${input.threadTs}`;
-}
-
-/**
- * Where the card a run reopened waits for the execution that owns it.
- *
- * @param key - The thread key
- * @returns The key the parked stream is stored under
- */
-function pendingStreamKey(key: string): string {
-  return `${PENDING_STREAM_PREFIX}${key}`;
 }
 
 /**
