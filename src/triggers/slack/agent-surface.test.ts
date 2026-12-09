@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { beforeEach, describe, it } from "vitest";
+import { beforeEach, describe, it, vi } from "vitest";
 import type { OutputExecutionInput } from "../../execution-capabilities/outputs.js";
 import {
   beginSlackAgentRun,
@@ -97,6 +97,96 @@ describe("Slack agent surface", () => {
     assert.equal(statuses.length, before + 1);
     assert.equal(statuses.at(-1)?.input.status, "processing");
     assert.equal(statuses.at(-1)?.input.title, undefined);
+  });
+
+  it("turns the status on and keeps the plan when a click resumes the run", async () => {
+    let now = 1_000_000;
+    setSlackAgentClockForTests(() => now);
+    const { client, calls } = surfaceClient();
+    const target = runTarget({ display: "timeline" });
+    const launch = context({ display: "timeline" });
+    assert.equal(await beginSlackAgentRun(client, target), "agent");
+    await runTool(
+      client,
+      "slack.agent.stage",
+      { id: "read", title: "Lendo o repositório", status: "complete" },
+      launch,
+    );
+    await runTool(
+      client,
+      "slack.agent.finish",
+      { session: "suspended", text: "Confirma o domínio?" },
+      launch,
+    );
+    await finishSlackAgentRun(client, target, "success");
+
+    const closed = calls.length;
+    now += 3 * MINUTE;
+    assert.equal(await beginSlackAgentRun(client, target), "agent");
+    await runTool(
+      client,
+      "slack.agent.stage",
+      { id: "apply", title: "Publicando o portal", status: "in_progress" },
+      launch,
+      { executionId: "exec-2" },
+    );
+
+    const resumed = calls.slice(closed);
+    assert.equal(resumed.find((call) => call.method === "status")?.input.status, "processing");
+    const reopened = resumed.find((call) => call.method === "start");
+    assert.deepEqual(
+      (reopened?.input.chunks ?? []).map((chunk) => chunk.id ?? chunk.type),
+      ["read", "apply"],
+    );
+    assert.equal(reopened?.input.chunks?.[0]?.status, "complete");
+    assert.equal(reopened?.input.chunks?.[1]?.status, "in_progress");
+  });
+
+  it("renews the status on its own while the run works", async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, calls } = surfaceClient();
+      const target = runTarget({ display: "timeline" });
+      assert.equal(await beginSlackAgentRun(client, target), "agent");
+      const opening = calls.filter((call) => call.method === "status").length;
+
+      await vi.advanceTimersByTimeAsync(MINUTE + 1);
+
+      const statuses = calls.filter((call) => call.method === "status");
+      assert.equal(statuses.length, opening + 1);
+      assert.equal(statuses.at(-1)?.input.status, "processing");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops the status and the renewal at the end and on failure", async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, calls } = surfaceClient();
+      const target = runTarget({ display: "timeline" });
+      assert.equal(await beginSlackAgentRun(client, target), "agent");
+      await finishSlackAgentRun(client, target, "failure");
+      assert.equal(lastCall(calls, "status")?.input.status, "active");
+      const failed = calls.filter((call) => call.method === "status").length;
+      await vi.advanceTimersByTimeAsync(6 * MINUTE);
+      assert.equal(calls.filter((call) => call.method === "status").length, failed);
+
+      assert.equal(await beginSlackAgentRun(client, target), "agent");
+      await runTool(
+        client,
+        "slack.agent.finish",
+        { session: "suspended" },
+        context({ display: "timeline" }),
+      );
+      await finishSlackAgentRun(client, target, "success");
+      assert.equal(lastCall(calls, "status")?.input.status, "suspended");
+      const finished = calls.filter((call) => call.method === "status").length;
+      await vi.advanceTimersByTimeAsync(6 * MINUTE);
+      assert.equal(calls.filter((call) => call.method === "status").length, finished);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("sends the channel recipient and omits it for a direct message", async () => {
@@ -215,16 +305,12 @@ describe("Slack agent surface", () => {
     const block = { display: "plan" as const };
     assert.equal(await beginSlackAgentRun(client, runTarget(block)), "fallback");
     const recorded: Array<{ executionId: string; outcome: string }> = [];
-    await runTool(
-      client,
-      "slack.agent.outcome",
-      { outcome: "pending" },
-      context(block),
-      (executionId, outcome) => {
+    await runTool(client, "slack.agent.outcome", { outcome: "pending" }, context(block), {
+      recordOutcome: (executionId, outcome) => {
         recorded.push({ executionId, outcome });
         return Promise.resolve();
       },
-    );
+    });
 
     assert.deepEqual(recorded, [{ executionId: "exec-1", outcome: "pending" }]);
   });
@@ -626,11 +712,15 @@ async function runTool(
   launch: Pick<OutputExecutionInput, "outputContext" | "triggerContext"> = context({
     display: "plan",
   }),
-  recordOutcome: (executionId: string, outcome: SlackAgentOutcome) => Promise<void> = () =>
-    Promise.resolve(),
+  options: {
+    recordOutcome?: (executionId: string, outcome: SlackAgentOutcome) => Promise<void>;
+    executionId?: string;
+  } = {},
 ): Promise<void> {
-  await createSlackAgentExecutor(client, type, { recordOutcome })({
-    agentExecutionId: "exec-1",
+  await createSlackAgentExecutor(client, type, {
+    recordOutcome: options.recordOutcome ?? (() => Promise.resolve()),
+  })({
+    agentExecutionId: options.executionId ?? "exec-1",
     toolType: type,
     args,
     outputContext: launch.outputContext,
