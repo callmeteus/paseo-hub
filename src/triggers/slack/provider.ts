@@ -42,7 +42,7 @@ import {
   readSlackPromptBody,
 } from "./match.js";
 import { closingOutcome } from "./outcome.js";
-import { DONE_REACTION_NAMES, isDuplicateReaction, isMissingReaction } from "./react.js";
+import { addReactionOnce, clearReactionMarks, closingMarksToClear } from "./react.js";
 import { defaultInputs, matchesInputFilters, parseInvocation } from "../invocation.js";
 
 const ReplyGuardContextSchema = z.object({
@@ -246,8 +246,10 @@ export function createSlackTriggerProvider(options: {
    * A reply in a thread is not a new case by itself.
    *
    * A trigger that opted into interrupting a live conversation can still stop that
-   * conversation. A person answering a thread whose last run failed resumes that
-   * trigger. A bot, including the card this app posted, does not.
+   * conversation. A trigger that names this source without that flag runs its own
+   * workflow from the signal, which is how a stage change on a card reaches an
+   * automation without an agent. A person answering a thread whose last run failed
+   * resumes that trigger. A bot, including the card this app posted, does not.
    */
   async function matchThreadSignal(
     signalEvent: ExternalTrigger,
@@ -285,7 +287,7 @@ export function createSlackTriggerProvider(options: {
       botUserId,
       signalEvent.connectionId,
       SLACK_THREAD_SIGNAL_SOURCE,
-    ).filter((match) => match.trigger.filters?.interrupt_active_thread_execution === true);
+    );
     const outputContext: SlackOutputContext = {
       provider: "slack",
       organizationId: signalEvent.organizationId,
@@ -294,26 +296,59 @@ export function createSlackTriggerProvider(options: {
       threadTs: signal.threadTs,
       messageTs: signal.messageTs,
     };
-    const interruptMatches = matched.map((match) => ({
-      triggerName: match.trigger.name,
-      triggerContext: {
-        provider: "slack" as const,
-        target: outputContext,
-        event: buildSlackMergeData(event, botUserId, signalEvent.connectionId),
-      },
-      outputContext,
-      configurationRevisionId: signalEvent.configurationRevisionId,
-      hubConfig: stored.configuration,
-      conversation: {
-        key: JSON.stringify(["slack", teamId, signal.channelId, signal.threadTs]),
-        label: "Slack thread",
-      },
-      invocation: { status: "accepted" as const, prompt: signal.text, inputs: {} },
-      interruptOnly: true as const,
-    }));
+    const signalTarget = {
+      provider: "slack" as const,
+      target: outputContext,
+      event: buildSlackMergeData(event, botUserId, signalEvent.connectionId),
+    };
+    const conversation = {
+      key: JSON.stringify(["slack", teamId, signal.channelId, signal.threadTs]),
+      label: "Slack thread",
+    };
+    const interruptMatches = matched
+      .filter((match) => match.trigger.filters?.interrupt_active_thread_execution === true)
+      .map((match) => ({
+        triggerName: match.trigger.name,
+        triggerContext: signalTarget,
+        outputContext,
+        configurationRevisionId: signalEvent.configurationRevisionId,
+        hubConfig: stored.configuration,
+        conversation,
+        invocation: { status: "accepted" as const, prompt: signal.text, inputs: {} },
+        interruptOnly: true as const,
+      }));
+    const workflowMatches: TriggerProviderMatch<SlackTriggerContext, SlackOutputContext>[] = [];
+    for (const match of matched) {
+      if (match.trigger.filters?.interrupt_active_thread_execution === true) continue;
+      const compiledTrigger = stored.configuration.triggers.find(
+        (candidate) => candidate.name === match.trigger.name,
+      );
+      if (compiledTrigger === undefined) {
+        throw new Error(`compiled trigger not found: ${match.trigger.name}`);
+      }
+      const slackAgent = openingSlackAgentBlock(compiledTrigger.steps);
+      workflowMatches.push({
+        triggerName: match.trigger.name,
+        triggerContext: signalTarget,
+        outputContext: {
+          ...outputContext,
+          ...(compiledTrigger.locale === undefined ? {} : { locale: compiledTrigger.locale }),
+          ...(slackAgent === undefined ? {} : { slackAgent }),
+        },
+        configurationRevisionId: stored.revision.id,
+        hubConfig: stored.configuration,
+        conversation,
+        invocation: {
+          status: "accepted" as const,
+          prompt: signal.text,
+          inputs: defaultInputs(compiledTrigger.inputs),
+        },
+      });
+    }
     const resume = await resumeFailedThread(signalEvent, signal, event, botUserId, stored);
-    if (interruptMatches.length === 0 && resume === undefined) return "trigger_filters_rejected";
-    return resume === undefined ? interruptMatches : [...interruptMatches, resume];
+    const matches = [...interruptMatches, ...workflowMatches];
+    if (matches.length === 0 && resume === undefined) return "trigger_filters_rejected";
+    return resume === undefined ? matches : [...matches, resume];
   }
 
   /**
@@ -945,105 +980,18 @@ async function applyLifecycleReactions(
   const outcomes = reactions.on_outcome;
   if (outcomes === undefined) return;
   const name = outcomes[closingOutcome(phase, reactionState)];
-  const marksToClear = closingMarksToClear(reactions, outcomes, name);
+  const marksToClear = closingMarksToClear({
+    onStart: reactions.on_start,
+    outcomes,
+    keep: name,
+  });
   for (const messageTs of timestamps) {
     // The run is not working on this message any more, whatever the closing outcome is,
     // and the closing mark that stays is the one from the run that just finished.
-    await clearReactionMarks(client, base, messageTs, marksToClear, name);
+    await clearReactionMarks(client, { ...base, messageTs }, marksToClear, name);
     if (name !== undefined) {
       await addReactionOnce(client, { ...base, messageTs, name });
     }
-  }
-}
-
-/**
- * Reactions that cannot stay on a message once this run closes.
- *
- * The working mark always goes away. Every closing reaction the trigger configured is
- * also a candidate for the mark an earlier run left behind, so a `pending` hourglass is
- * cleared when a later run resolves. A check mark added by a model that ended a turn it
- * did not finish cannot outlive an unresolved outcome either.
- *
- * @param reactions - The `lifecycle_reactions` block of the trigger
- * @param outcomes - One reaction per declared outcome
- * @param name - Reaction this run is about to add, kept even when it is in the set
- * @returns Marks to remove from each message this run covers
- */
-function closingMarksToClear(
-  reactions: NonNullable<SlackAgentBlock["lifecycle_reactions"]>,
-  outcomes: NonNullable<NonNullable<SlackAgentBlock["lifecycle_reactions"]>["on_outcome"]>,
-  name: string | undefined,
-): Set<string> {
-  const marks = new Set(["eyes"]);
-  if (reactions.on_start !== undefined) marks.add(reactions.on_start);
-  for (const mark of Object.values(outcomes)) {
-    if (mark !== undefined) marks.add(mark);
-  }
-  if (name === undefined || !DONE_REACTION_NAMES.has(name)) {
-    for (const done of DONE_REACTION_NAMES) marks.add(done);
-  }
-  return marks;
-}
-
-/**
- * Removes every mark in the set except the one this run is adding.
- *
- * @param client - Workspace bot
- * @param base - Organization, workspace and channel of the message
- * @param messageTs - Slack ts of the message
- * @param marks - Reactions that cannot stay
- * @param name - Reaction this run is about to add
- * @returns Nothing.
- */
-async function clearReactionMarks(
-  client: SlackBotClient,
-  base: { organizationId: string; teamId: string; channelId: string },
-  messageTs: string,
-  marks: Set<string>,
-  name: string | undefined,
-): Promise<void> {
-  for (const mark of marks) {
-    if (mark === name) continue;
-    await removeReactionIfPresent(client, { ...base, messageTs, name: mark });
-  }
-}
-
-/**
- * Adds one reaction, ignoring the case where it is already there.
- *
- * Two boundaries can cover the same message, and a model may have reacted on its own
- * before the Hub did.
- *
- * @param client - Workspace bot
- * @param input - Reaction to add
- * @returns Nothing.
- */
-async function addReactionOnce(
-  client: SlackBotClient,
-  input: Parameters<SlackBotClient["addReaction"]>[0],
-): Promise<void> {
-  try {
-    await client.addReaction(input);
-  } catch (error) {
-    if (!isDuplicateReaction(error)) throw error;
-  }
-}
-
-/**
- * Removes one reaction, ignoring the case where it was never added.
- *
- * @param client - Workspace bot
- * @param input - Reaction to remove
- * @returns Nothing.
- */
-async function removeReactionIfPresent(
-  client: SlackBotClient,
-  input: Parameters<SlackBotClient["removeReaction"]>[0],
-): Promise<void> {
-  try {
-    await client.removeReaction(input);
-  } catch (error) {
-    if (!isMissingReaction(error)) throw error;
   }
 }
 

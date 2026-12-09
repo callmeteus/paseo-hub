@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import type { SlackBotClient } from "./client.js";
-import { appendSlackReactGrant, createSlackReactExecutor, slackReactGrant } from "./react.js";
+import {
+  appendSlackReactGrant,
+  createSlackOutcomeReactionExecutor,
+  createSlackReactExecutor,
+  slackReactGrant,
+} from "./react.js";
 
 describe("Slack react output", () => {
   it("adds the emoji the agent names on the triggering message", async () => {
@@ -157,6 +162,84 @@ describe("Slack react output", () => {
       }),
     );
     assert.deepEqual(client.reactions, []);
+  });
+
+  it("leaves the resolved mark on the thread root and takes the pending one off", async () => {
+    const client = new RecordingSlackClient();
+    const execute = createSlackOutcomeReactionExecutor({ client });
+
+    await execute({
+      agentExecutionId: "workflow-reaction",
+      toolType: "slack.outcome_reaction",
+      args: {
+        outcome: "resolved",
+        marks: { resolved: "white_check_mark", pending: "hourglass_flowing_sand" },
+      },
+      outputContext: {
+        ...slackContext(),
+        threadTs: "1700000000.000001",
+        messageTs: "1700000000.000010",
+      },
+    });
+
+    assert.deepEqual(client.reactions, [
+      {
+        organizationId: "org-1",
+        teamId: "T1",
+        channelId: "C1",
+        messageTs: "1700000000.000001",
+        name: "white_check_mark",
+      },
+    ]);
+    const removed = client.removed.map((reaction) => [reaction.messageTs, reaction.name]);
+    assert.ok(
+      removed.some(([ts, name]) => ts === "1700000000.000001" && name === "hourglass_flowing_sand"),
+    );
+    assert.ok(removed.some(([, name]) => name === "eyes"));
+    assert.equal(
+      removed.some(([, name]) => name === "white_check_mark"),
+      false,
+    );
+  });
+
+  it("takes the check mark off when the step declares the work pending again", async () => {
+    const client = new RecordingSlackClient();
+    const execute = createSlackOutcomeReactionExecutor({ client });
+
+    await execute({
+      agentExecutionId: "workflow-reaction",
+      toolType: "slack.outcome_reaction",
+      args: {
+        outcome: "pending",
+        marks: { resolved: "white_check_mark", pending: "hourglass_flowing_sand" },
+      },
+      outputContext: slackContext(),
+    });
+
+    assert.deepEqual(
+      client.reactions.map((reaction) => reaction.name),
+      ["hourglass_flowing_sand"],
+    );
+    const removed = new Set(client.removed.map((reaction) => reaction.name));
+    assert.ok(removed.has("white_check_mark"));
+    // The check names a model may have added on its own go away with it.
+    assert.ok(removed.has("heavy_check_mark"));
+    assert.equal(removed.has("hourglass_flowing_sand"), false);
+  });
+
+  it("changes nothing when the step declares no mark for that outcome", async () => {
+    const client = new RecordingSlackClient();
+    const execute = createSlackOutcomeReactionExecutor({ client });
+
+    await execute({
+      agentExecutionId: "workflow-reaction",
+      toolType: "slack.outcome_reaction",
+      args: { outcome: "resolved", marks: { pending: "hourglass_flowing_sand" } },
+      outputContext: slackContext(),
+    });
+
+    assert.deepEqual(client.reactions, []);
+    assert.deepEqual(client.removed, []);
   });
 
   it("grants slack.react for a Slack launch and leaves other providers alone", () => {

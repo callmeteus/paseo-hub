@@ -350,11 +350,42 @@ const NoticeStepSchema = z
   })
   .strict();
 
+/**
+ * A step Hub runs itself: one outcome emoji on the message that owns this run,
+ * with the other outcome marks this step declares taken off.
+ */
+const ReactStepSchema = z
+  .object({
+    id: z.string().min(1),
+    react: z
+      .object({
+        outcome: z.enum(["resolved", "pending", "needs_human", "failed"]),
+        /** Emoji name per outcome. The outcome this step stands for has to be here. */
+        on_outcome: z.partialRecord(
+          z.enum(["resolved", "pending", "needs_human", "failed"]),
+          z.string().min(1),
+        ),
+      })
+      .strict()
+      .superRefine((reaction, context) => {
+        // A step whose own outcome has no emoji would run and change nothing.
+        if (reaction.on_outcome[reaction.outcome] !== undefined) return;
+        context.addIssue({
+          code: "custom",
+          path: ["on_outcome"],
+          message: `on_outcome needs a reaction for ${reaction.outcome}.`,
+        });
+      }),
+    if: z.string().min(1).optional(),
+  })
+  .strict();
+
 const StepSchema = z.union([
   WaitStepSchema,
   EnvStepSchema,
   HttpStepSchema,
   NoticeStepSchema,
+  ReactStepSchema,
   AgentStepSchema,
 ]);
 
@@ -499,6 +530,13 @@ export interface CompiledStep {
     | undefined;
   /** Set when Hub posts the text itself. */
   notice?: { text: string } | undefined;
+  /** Set when Hub applies one outcome reaction itself. */
+  react?:
+    | {
+        outcome: "resolved" | "pending" | "needs_human" | "failed";
+        onOutcome: Readonly<Record<string, string>>;
+      }
+    | undefined;
 }
 
 /** An agent step. A wait uses the same shape and sets `waitMs`. */
@@ -518,14 +556,15 @@ export function isCompiledWaitStep(step: CompiledStep): boolean {
  * Whether Hub runs this step itself instead of launching an agent.
  *
  * @param step - Step from a compiled trigger
- * @returns True for a wait, an env load, an HTTP call, or a notice
+ * @returns True for a wait, an env load, an HTTP call, a notice, or a reaction
  */
 export function isCompiledStaticStep(step: CompiledStep): boolean {
   return (
     step.waitMs !== undefined ||
     step.envFiles !== undefined ||
     step.http !== undefined ||
-    step.notice !== undefined
+    step.notice !== undefined ||
+    step.react !== undefined
   );
 }
 
@@ -731,6 +770,13 @@ const CompiledStepSchema: z.ZodType<CompiledStep> = z
       })
       .strict()
       .optional(),
+    react: z
+      .object({
+        outcome: z.enum(["resolved", "pending", "needs_human", "failed"]),
+        onOutcome: z.record(z.string().min(1), z.string().min(1)),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -908,11 +954,35 @@ function isAuthoredEnvStep(
   return "env" in step && typeof step.env === "object" && step.env !== null && "files" in step.env;
 }
 
+/** A step Hub runs itself: wait, env, HTTP call, notice, or reaction. */
+function isAuthoredPassiveStep(
+  step: AuthoredStep,
+): step is Extract<
+  AuthoredStep,
+  | { wait: unknown }
+  | { env: unknown }
+  | { http: unknown }
+  | { notice: unknown }
+  | { react: unknown }
+> {
+  return (
+    "wait" in step ||
+    isAuthoredEnvStep(step) ||
+    "http" in step ||
+    "notice" in step ||
+    "react" in step
+  );
+}
+
 function compilePassiveStep(
   trigger: AuthoredTrigger,
   step: Extract<
     AuthoredStep,
-    { wait: unknown } | { env: unknown } | { http: unknown } | { notice: unknown }
+    | { wait: unknown }
+    | { env: unknown }
+    | { http: unknown }
+    | { notice: unknown }
+    | { react: unknown }
   >,
   stepPath: readonly (string | number)[],
   environmentNames: ReadonlySet<string>,
@@ -949,7 +1019,8 @@ function compilePassiveStep(
       prompt: [{ kind: "text", value: "wait" }],
     };
   }
-  // env, http and notice are the same kind of step: Hub runs them and does not launch the agent.
+  // env, http, notice and react are the same kind of step: Hub runs them and does not
+  // launch the agent.
   const passive = {
     ...shell,
     maxRuntimeMs: 60_000,
@@ -966,6 +1037,15 @@ function compilePassiveStep(
         numberFromPrompt: true as const,
         ...(step.http.path === undefined ? {} : { path: step.http.path }),
         headers: step.http.headers,
+      },
+    };
+  }
+  if ("react" in step) {
+    return {
+      ...passive,
+      react: {
+        outcome: step.react.outcome,
+        onOutcome: step.react.on_outcome,
       },
     };
   }
@@ -1021,7 +1101,7 @@ function compileStep(
   values: Readonly<Record<string, Expression>>,
 ): CompiledStep {
   const stepPath = ["triggers", trigger.name, "steps", step.id] as const;
-  if ("wait" in step || isAuthoredEnvStep(step) || "http" in step || "notice" in step) {
+  if (isAuthoredPassiveStep(step)) {
     return compilePassiveStep(trigger, step, stepPath, environmentNames);
   }
   compileAt([...stepPath, "environment"], () => {
@@ -1363,7 +1443,7 @@ function validateEnvironmentInputChoices(
   environments: ReadonlyMap<string, AuthoredEnvironment>,
 ): void {
   for (const step of trigger.steps) {
-    if ("wait" in step || isAuthoredEnvStep(step) || "http" in step || "notice" in step) continue;
+    if (isAuthoredPassiveStep(step)) continue;
     const reference = DYNAMIC_INPUT_REFERENCE.exec(step.environment);
     if (reference === null) continue;
     const input = inputs[reference[1]!];

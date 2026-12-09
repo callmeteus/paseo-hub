@@ -4,6 +4,7 @@ import {
   pickDispatchDaemon,
 } from "../triggers/configuration/any-daemon.js";
 import { outputContextForSlackAgentStep } from "../triggers/slack/agent-block.js";
+import type { SlackAgentOutcome } from "../triggers/slack/agent-block.js";
 import { slackReactGrant } from "../triggers/slack/react.js";
 import { continuationKey } from "../triggers/continuation.js";
 import { DatabaseUnavailableError } from "../db/errors.js";
@@ -113,6 +114,16 @@ export interface DurableWorkflowEngineOptions {
   onWorkflowRunTerminal?: (run: TriggerRunRecord) => Promise<JsonValue | null | void>;
   /** Posts a Slack reply without launching an agent. */
   postSlackMessage?: (outputContext: unknown, content: string) => Promise<void>;
+  /**
+   * Applies one outcome reaction without launching an agent.
+   *
+   * The engine never decides which emoji an outcome means; the trigger declares
+   * the marks and this function lands them on the message that owns the run.
+   */
+  reactSlackMessage?: (
+    outputContext: unknown,
+    reaction: { outcome: SlackAgentOutcome; marks: Readonly<Record<string, string>> },
+  ) => Promise<void>;
   /**
    * Stops runs still working in the conversation a matching event belongs to.
    * Returns the execution ids that were actually stopped.
@@ -517,6 +528,10 @@ export class DurableWorkflowEngine {
       await this.processNoticeStep(database, run, step, context);
       return true;
     }
+    if (step.react !== undefined) {
+      await this.processReactionStep(database, run, step);
+      return true;
+    }
     return false;
   }
 
@@ -585,6 +600,38 @@ export class DurableWorkflowEngine {
       await database.succeedWorkflowStep(run.id, step.id, { sent: true }, this.now());
     } catch (error) {
       const reason = error instanceof Error ? error.message : "slack notice failed";
+      await this.failStaticStep(database, run, step.id, reason);
+    }
+  }
+
+  /**
+   * Applies the reaction this step declared, without an agent and without a message.
+   *
+   * @param database - Workflow store
+   * @param run - Run that owns the step
+   * @param step - Reaction step
+   * @returns Nothing.
+   */
+  private async processReactionStep(
+    database: Database,
+    run: AcceptedWorkflowRun,
+    step: CompiledStep,
+  ): Promise<void> {
+    const reaction = step.react;
+    if (reaction === undefined) return;
+    const apply = this.options.reactSlackMessage;
+    if (apply === undefined) {
+      await this.failStaticStep(database, run, step.id, "slack reaction is unavailable");
+      return;
+    }
+    try {
+      await apply(run.outputContext, {
+        outcome: reaction.outcome,
+        marks: reaction.onOutcome,
+      });
+      await database.succeedWorkflowStep(run.id, step.id, { reacted: true }, this.now());
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "slack reaction failed";
       await this.failStaticStep(database, run, step.id, reason);
     }
   }

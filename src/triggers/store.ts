@@ -227,7 +227,8 @@ function agentsIn(
       "wait" in reaction ||
       isEnvReaction(reaction) ||
       "http" in reaction ||
-      "notice" in reaction
+      "notice" in reaction ||
+      "react" in reaction
     ) {
       continue;
     }

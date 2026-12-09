@@ -379,6 +379,31 @@ export const NoticeReactionSchema = z
   })
   .strict();
 
+export const ReactReactionSchema = z
+  .object({
+    id: z.string().regex(IDENTIFIER).optional(),
+    react: z
+      .object({
+        outcome: z.enum(["resolved", "pending", "needs_human", "failed"]),
+        /** Emoji name per outcome, the same map a Slack agent block uses. */
+        on_outcome: z.partialRecord(
+          z.enum(["resolved", "pending", "needs_human", "failed"]),
+          z.string().min(1),
+        ),
+      })
+      .strict()
+      .superRefine((reaction, context) => {
+        // A step whose own outcome has no emoji would run and change nothing.
+        if (reaction.on_outcome[reaction.outcome] !== undefined) return;
+        context.addIssue({
+          code: "custom",
+          path: ["on_outcome"],
+          message: `on_outcome needs a reaction for ${reaction.outcome}.`,
+        });
+      }),
+  })
+  .strict();
+
 export type AgentReaction = z.infer<typeof AgentReactionSchema>;
 export type WaitReaction = z.infer<typeof WaitReactionSchema>;
 export type EnvReaction = z.infer<typeof EnvReactionSchema>;
@@ -397,6 +422,7 @@ export function isEnvReaction(reaction: TriggerReaction): reaction is EnvReactio
 }
 export type HttpReaction = z.infer<typeof HttpReactionSchema>;
 export type NoticeReaction = z.infer<typeof NoticeReactionSchema>;
+export type ReactReaction = z.infer<typeof ReactReactionSchema>;
 
 export interface ConditionReaction {
   id?: string | undefined;
@@ -413,6 +439,7 @@ export type TriggerReaction =
   | EnvReaction
   | HttpReaction
   | NoticeReaction
+  | ReactReaction
   | ConditionReaction;
 
 /**
@@ -433,6 +460,7 @@ export const TriggerReactionSchema: z.ZodType<TriggerReaction> = z.lazy(() =>
     EnvReactionSchema,
     HttpReactionSchema,
     NoticeReactionSchema,
+    ReactReactionSchema,
     ConditionReactionSchema,
   ]),
 );

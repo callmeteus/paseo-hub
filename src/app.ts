@@ -269,6 +269,17 @@ export function createHubApplication(options: HubRuntimeOptions): HubApplication
         outputContext,
       });
     },
+    reactSlackMessage: async (
+      outputContext: unknown,
+      reaction: { outcome: string; marks: Readonly<Record<string, string>> },
+    ) => {
+      await outputRegistry.execute({
+        agentExecutionId: "workflow-reaction",
+        toolType: "slack.outcome_reaction",
+        args: { outcome: reaction.outcome, marks: reaction.marks },
+        outputContext,
+      });
+    },
     ...(daemonModule === null
       ? {}
       : {
