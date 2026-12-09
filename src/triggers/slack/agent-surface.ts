@@ -24,9 +24,12 @@ import {
   SLACK_CHOICE_LIMIT,
   type SlackChoice,
 } from "./feedback.js";
+import { forgetSlackReplies, resetSlackRepliesForTests, takeSlackReply } from "./last-reply.js";
 
 const STREAM_ROTATE_AFTER_MS = 9 * 60 * 1000;
 const PROCESSING_RENEW_AFTER_MS = 50 * 60 * 1000;
+/** A section block holds 3000 characters. The cut leaves room for the boundary. */
+const SECTION_TEXT_LIMIT = 2_900;
 /**
  * How often the native "working" indicator is renewed while a run is in flight.
  *
@@ -154,6 +157,8 @@ interface SlackAgentApi {
   stopAgentStream: NonNullable<SlackBotClient["stopAgentStream"]>;
   setSuggestedPrompts: NonNullable<SlackBotClient["setSuggestedPrompts"]>;
   sendMessage: SlackBotClient["sendMessage"];
+  /** Absent on a client that cannot edit a message. Choices then keep their own message. */
+  updateMessage?: NonNullable<SlackBotClient["updateMessage"]>;
 }
 
 interface TaskState {
@@ -248,6 +253,7 @@ export function resetSlackAgentSurfaceForTests(): void {
   threads.clear();
   streams.clear();
   stoppedThreads.clear();
+  resetSlackRepliesForTests();
   boundClient = undefined;
   sessionStopHandler = undefined;
   clock = () => Date.now();
@@ -346,7 +352,9 @@ export async function finishSlackAgentRun(
   kind: "success" | "failure",
 ): Promise<void> {
   const book = threads.get(threadKey(target));
-  // The run is over, so nothing may renew the indicator after this point.
+  // The run is over, so a reply no finish consumed can never take the buttons now.
+  forgetSlackReplies(threadKey(target));
+  // Nothing may renew the indicator after this point either.
   stopProcessingHeartbeat(book);
   if (book?.fallback === true) {
     if (kind === "failure") throw new Error("Slack agent surface is unavailable");
@@ -1154,6 +1162,7 @@ async function publishFinish(
     api,
     book,
     target,
+    executionId,
     stream,
     args.session,
     args.text,
@@ -1181,7 +1190,7 @@ async function publishFail(
     });
     await deliver(api, book, target, stream, chunks);
   }
-  await closeModelStream(api, book, target, stream, session, undefined, undefined);
+  await closeModelStream(api, book, target, executionId, stream, session, undefined, undefined);
 }
 
 async function publishTitle(
@@ -1235,10 +1244,19 @@ async function publishPrompts(
   );
 }
 
+/**
+ * Closes the run's Slack message and puts the choice buttons on it.
+ *
+ * A run that streamed work has a card to close. A run that only replied has a plain message,
+ * and the buttons go on that message instead of a second one: one answer, one message.
+ *
+ * @returns Nothing
+ */
 async function closeModelStream(
   api: SlackAgentApi,
   book: ThreadBook,
   target: SlackAgentRunTarget,
+  executionId: string,
   stream: ExecutionStream | undefined,
   session: SlackAgentSessionStatus,
   text: string | undefined,
@@ -1255,20 +1273,98 @@ async function closeModelStream(
     await stopWithAssistantText(api, book, target, stream, session, blocks, owed, text);
   } else if (blocks !== undefined || owed !== undefined) {
     const fallback = text ?? choices?.map((choice) => choice.label).join(" · ") ?? "";
-    await api.sendMessage({
-      organizationId: target.organizationId,
-      teamId: target.teamId,
-      channelId: target.channelId,
-      threadTs: target.threadTs,
-      content: joinAssistantText(owed, fallback),
-      ...(blocks === undefined ? {} : { blocks }),
-    });
+    const attached =
+      blocks === undefined || choiceBlocks.length === 0
+        ? false
+        : await attachChoicesToReply(api, target, executionId, blocks, owed, text);
+    if (!attached) {
+      // The labels alone are only a notification fallback; the text the run wrote is a section,
+      // so a message with blocks still shows it above the buttons.
+      const body = joinAssistantText(owed, text ?? "");
+      await api.sendMessage({
+        organizationId: target.organizationId,
+        teamId: target.teamId,
+        channelId: target.channelId,
+        threadTs: target.threadTs,
+        content: joinAssistantText(owed, fallback),
+        ...(blocks === undefined
+          ? {}
+          : { blocks: body.length === 0 ? blocks : [...slackTextBlocks(body), ...blocks] }),
+      });
+    }
     await setSession(api, target, session);
   } else {
     await setSession(api, target, session);
   }
   book.heldSession = session;
   book.agentClosed = true;
+}
+
+/**
+ * Puts the choice buttons under the message this execution's reply already posted.
+ *
+ * Slack renders blocks instead of the message text once a message has any, so the reply goes
+ * back as section blocks and the buttons follow it.
+ *
+ * @param api - Workspace bot
+ * @param target - Channel and thread of the run
+ * @param executionId - Execution whose reply may carry the buttons
+ * @param blocks - Choice buttons, and the feedback line when the session allows it
+ * @param owed - Assistant text this close still owes the thread, when the model streamed some
+ * @param text - Text the finish carries, when the agent sent any
+ * @returns Whether the reply message now carries the buttons
+ */
+async function attachChoicesToReply(
+  api: SlackAgentApi,
+  target: SlackAgentRunTarget,
+  executionId: string,
+  blocks: readonly Record<string, unknown>[],
+  owed: string | undefined,
+  text: string | undefined,
+): Promise<boolean> {
+  const reply = takeSlackReply(executionId);
+  if (reply === undefined || api.updateMessage === undefined) return false;
+  const content = joinAssistantText(owed, text ?? "");
+  const body = content.length === 0 ? reply.text : `${reply.text}\n\n${content}`;
+  const updated = await api.updateMessage({
+    organizationId: target.organizationId,
+    teamId: target.teamId,
+    channelId: target.channelId,
+    messageTs: reply.messageTs,
+    text: body,
+    blocks: [...slackTextBlocks(body), ...blocks],
+  });
+  if (updated.ok) return true;
+  reportSlackFailure(
+    new Error(`Slack API ${updated.error ?? "unknown_error"}`),
+    "slack.agent.finish.choices",
+    target,
+  );
+  return false;
+}
+
+/**
+ * Turns markdown into the section blocks Slack accepts.
+ *
+ * A reply longer than one section continues in the next one, cut on a line boundary so a
+ * paragraph is not split mid-sentence.
+ *
+ * @param text - Markdown body of the message
+ * @returns One section block per piece, in order
+ */
+function slackTextBlocks(text: string): Record<string, unknown>[] {
+  const blocks: Record<string, unknown>[] = [];
+  let rest = text;
+  while (rest.length > SECTION_TEXT_LIMIT) {
+    const boundary = rest.lastIndexOf("\n", SECTION_TEXT_LIMIT);
+    const end = boundary > 0 ? boundary : SECTION_TEXT_LIMIT;
+    blocks.push({ type: "section", text: { type: "mrkdwn", text: rest.slice(0, end) } });
+    rest = rest.slice(end).replace(/^\n+/u, "");
+  }
+  if (rest.length > 0) {
+    blocks.push({ type: "section", text: { type: "mrkdwn", text: rest } });
+  }
+  return blocks;
 }
 
 /**
@@ -1813,6 +1909,9 @@ function agentApi(client: SlackBotClient): SlackAgentApi | undefined {
     stopAgentStream: client.stopAgentStream.bind(client),
     setSuggestedPrompts: client.setSuggestedPrompts.bind(client),
     sendMessage: (input) => client.sendMessage(input),
+    ...(client.updateMessage === undefined
+      ? {}
+      : { updateMessage: client.updateMessage.bind(client) }),
   };
 }
 
