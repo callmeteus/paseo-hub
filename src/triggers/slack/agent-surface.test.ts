@@ -355,6 +355,39 @@ describe("Slack agent surface", () => {
     }
   });
 
+  it("leaves the last step done when the card closes", async () => {
+    vi.useFakeTimers();
+    try {
+      let now = 1_000_000;
+      setSlackAgentClockForTests(() => now);
+      const { client, calls } = surfaceClient();
+      bindSlackAgentClient(client);
+      const block = { display: "timeline" as const };
+      const launch = context(block);
+      const target = runTarget(block);
+      assert.equal(await beginSlackAgentRun(client, target), "agent");
+      await projectSlackAgentTimeline({
+        executionId: "exec-1",
+        outputContext: launch.outputContext,
+        triggerContext: launch.triggerContext,
+        item: { type: "tool_call", callId: "call-1", name: "shell", status: "running" },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      now += 10_000;
+      await runTool(client, "slack.agent.finish", { session: "suspended" }, launch);
+
+      const row = calls
+        .filter((call) => call.method === "start" || call.method === "append")
+        .flatMap((call) => call.input.chunks ?? [])
+        .toReversed()
+        .find((chunk) => chunk.id === "hub:0");
+      assert.equal(row?.status, "complete");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("sends the channel recipient and omits it for a direct message", async () => {
     const channel = surfaceClient();
     await runTool(

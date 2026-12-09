@@ -1019,6 +1019,56 @@ async function projectToolCall(
 }
 
 /**
+ * Marks the open step done and sends whatever the rate limit was holding.
+ *
+ * @param api - Agent surface calls of the workspace bot
+ * @param book - The thread book
+ * @param target - Channel and thread of the run
+ * @param stream - The execution's stream, when it has one
+ * @param session - Session the card closes with
+ * @returns Nothing
+ */
+async function settleOpenStep(
+  api: SlackAgentApi,
+  book: ThreadBook,
+  target: SlackAgentRunTarget,
+  stream: ExecutionStream | undefined,
+  session: SlackAgentSessionStatus,
+): Promise<void> {
+  if (stream === undefined) return;
+  closeOpenStep(api, book, target, stream, session);
+  // The rows the rate limit was holding belong on the card this call is about to close.
+  await flushProgress(api, book, target, stream);
+}
+
+/**
+ * Marks the step that was still running as done when the card closes.
+ *
+ * A rotation keeps it open because the run continues on the next card, and a step that
+ * failed keeps its error instead of turning into a success.
+ *
+ * @param api - Agent surface calls of the workspace bot
+ * @param book - The thread book
+ * @param target - Channel and thread of the run
+ * @param stream - The execution's stream
+ * @param session - Session the card closes with
+ * @returns Nothing
+ */
+function closeOpenStep(
+  api: SlackAgentApi,
+  book: ThreadBook,
+  target: SlackAgentRunTarget,
+  stream: ExecutionStream,
+  session: SlackAgentSessionStatus,
+): void {
+  const open = stream.progress.open;
+  if (session === "processing" || open === undefined) return;
+  stream.progress.open = undefined;
+  if (stream.tasks.get(open.rowId)?.status === "error") return;
+  enqueueProgress(api, book, target, stream, progressChunk(stream, target, open, "complete"));
+}
+
+/**
  * The card row for one tool call, in the trigger's locale.
  *
  * @param target - Channel and thread of the run
@@ -1474,6 +1524,7 @@ async function closeModelStream(
   text: string | undefined,
   choices: readonly SlackChoice[] | undefined,
 ): Promise<void> {
+  await settleOpenStep(api, book, target, stream, session);
   const choiceBlocks = choices === undefined ? [] : slackChoiceBlocks(choices);
   const feedback = session === "processing" ? [] : slackFeedbackBlocks();
   const blocks =
@@ -1784,8 +1835,8 @@ async function closeStream(
   stream: ExecutionStream,
   session: SlackAgentSessionStatus,
 ): Promise<void> {
+  await settleOpenStep(api, bookFor(target), target, stream, session);
   // Whatever the rate limit was holding lands before the card closes.
-  await flushProgress(api, bookFor(target), target, stream);
   if (stream.ts === undefined) return;
   const blocks = session === "processing" ? undefined : slackFeedbackBlocks();
   // A rotation keeps the buffered text for the next stream. Only the final close sends it.
