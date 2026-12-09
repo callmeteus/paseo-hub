@@ -477,6 +477,29 @@ describe("Slack agent surface", () => {
     assert.deepEqual(choiceActionIds(posted), ["paseo_choice_0"]);
   });
 
+  it("shows the text a finish carries above its own buttons", async () => {
+    const { client, calls } = surfaceClient();
+    const block = { display: "plan" as const, feedback: true };
+    const launch = context(block);
+    await beginSlackAgentRun(client, runTarget(block));
+    await runTool(
+      client,
+      "slack.agent.finish",
+      {
+        session: "suspended",
+        text: "O portal fica em afiliados.goldavirada.com.br. Se não for, me marque e diga qual é o domínio correto.",
+        choices: [{ label: "Confirmar", value: "confirmar" }],
+      },
+      launch,
+    );
+    const posted = lastCall(calls, "message");
+    assert.deepEqual(blockTypes(posted?.input.blocks), ["section", "actions", "context_actions"]);
+    assert.equal(
+      stringField(posted?.input.blocks?.[0]?.["text"], "text"),
+      "O portal fica em afiliados.goldavirada.com.br. Se não for, me marque e diga qual é o domínio correto.",
+    );
+  });
+
   it("posts its own message when Slack refuses to edit the reply", async () => {
     const { client, calls } = surfaceClient({ updateError: "cant_update_message" });
     const block = { display: "plan" as const, feedback: true };

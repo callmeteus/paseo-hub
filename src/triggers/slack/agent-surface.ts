@@ -1258,13 +1258,18 @@ async function closeModelStream(
         ? false
         : await attachChoicesToReply(api, target, executionId, blocks, owed, text);
     if (!attached) {
+      // The labels alone are only a notification fallback; the text the run wrote is a section,
+      // so a message with blocks still shows it above the buttons.
+      const body = joinAssistantText(owed, text ?? "");
       await api.sendMessage({
         organizationId: target.organizationId,
         teamId: target.teamId,
         channelId: target.channelId,
         threadTs: target.threadTs,
         content: joinAssistantText(owed, fallback),
-        ...(blocks === undefined ? {} : { blocks }),
+        ...(blocks === undefined
+          ? {}
+          : { blocks: body.length === 0 ? blocks : [...slackTextBlocks(body), ...blocks] }),
       });
     }
     await setSession(api, target, session);
