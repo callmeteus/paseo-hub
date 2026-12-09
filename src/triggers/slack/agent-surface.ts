@@ -1003,13 +1003,19 @@ async function projectToolCall(
       progress.next += 1;
       progress.open = { callId, rowId, tool: readableToolName(name), since: clock() };
     }
-    enqueueProgress(api, book, target, stream, progressChunk(target, progress.open, "in_progress"));
+    enqueueProgress(
+      api,
+      book,
+      target,
+      stream,
+      progressChunk(stream, target, progress.open, "in_progress"),
+    );
     return;
   }
   const open = progress.open;
   if (open?.callId !== callId) return;
   progress.open = undefined;
-  enqueueProgress(api, book, target, stream, progressChunk(target, open, status));
+  enqueueProgress(api, book, target, stream, progressChunk(stream, target, open, status));
 }
 
 /**
@@ -1021,6 +1027,7 @@ async function projectToolCall(
  * @returns The `task_update` chunk
  */
 function progressChunk(
+  stream: ExecutionStream,
   target: SlackAgentRunTarget,
   progress: { rowId: string; tool: string; since: number },
   status: SlackStreamTaskStatus,
@@ -1032,7 +1039,11 @@ function progressChunk(
           duration: formatElapsed(target.locale, elapsed),
         })
       : formatElapsed(target.locale, elapsed);
-  return { type: "task_update", id: progress.rowId, title: progress.tool, status, details };
+  // Kept on the stream like any other task, so a rotation resends it and a later run of
+  // this thread carries the step forward.
+  return taskChunk(
+    rememberTask(stream, { id: progress.rowId, title: progress.tool, status, details }),
+  );
 }
 
 /**
@@ -1106,7 +1117,7 @@ function refreshProgress(api: SlackAgentApi, book: ThreadBook, target: SlackAgen
   for (const stream of streamsFor(target)) {
     const open = stream.progress.open;
     if (open === undefined) continue;
-    enqueueProgress(api, book, target, stream, progressChunk(target, open, "in_progress"));
+    enqueueProgress(api, book, target, stream, progressChunk(stream, target, open, "in_progress"));
   }
 }
 
