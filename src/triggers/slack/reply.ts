@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { OutputExecutor } from "../../execution-capabilities/outputs.js";
 import { reportFailure } from "../../failures/index.js";
 import type { SlackBotClient } from "./client.js";
+import { rememberSlackReply } from "./last-reply.js";
 import { SlackOutboundTextError, checkOutboundText, extractLocalAttachments } from "./outbound.js";
 
 const SlackReplyArgsSchema = z.object({ content: z.string().min(1) });
@@ -25,6 +26,9 @@ const SlackReplyOutputContextSchema = z.object({
  * The checks follow the trigger locale carried on the output context. With no locale the
  * reply is only checked for a link outside the attachment directory, an invalid mention,
  * and a raw Slack id.
+ *
+ * The message it posted stays reachable for this execution, so a `slack_finish` that comes
+ * with choices can put the buttons under this answer instead of posting them alone.
  */
 export function createSlackReplyExecutor(options: { client: SlackBotClient }): OutputExecutor {
   return async function executeSlackReply(input) {
@@ -35,12 +39,20 @@ export function createSlackReplyExecutor(options: { client: SlackBotClient }): O
     const { text, files } = extractLocalAttachments(args.content);
     await uploadAttachments(options.client, context, files);
     if (text.length === 0) return;
-    await options.client.sendMessage({
+    const sent = await options.client.sendMessage({
       organizationId: context.organizationId,
       teamId: context.teamId,
       channelId: context.channelId,
       threadTs: context.threadTs,
       content: text,
+    });
+    // A client that does not report the timestamp leaves nothing to update later.
+    const messageTs = sent?.ts;
+    if (typeof messageTs !== "string" || messageTs.length === 0) return;
+    rememberSlackReply(input.agentExecutionId, {
+      threadKey: `${context.teamId}\0${context.channelId}\0${context.threadTs}`,
+      messageTs,
+      text,
     });
   };
 }
