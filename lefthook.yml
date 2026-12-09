@@ -6,8 +6,11 @@ pre-commit:
       exclude:
         - "**/package-lock.json"
       run: npm run format:check:files -- {staged_files}
+    # Runs the same command as CI. `npm run lint` enumerates the tracked files
+    # itself, so appending {staged_files} here would only duplicate the list and
+    # hand oxlint paths that its directory walk already ignores.
     - name: lint
       glob: "*.{js,jsx,ts,tsx}"
-      run: npm run lint -- {staged_files}
+      run: npm run lint
     - name: typecheck
       run: npm run typecheck
