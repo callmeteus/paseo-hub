@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { OutputExecutor, OutputToolDefinition } from "../../execution-capabilities/outputs.js";
 import { reportFailure } from "../../failures/index.js";
+import { formatElapsed, message } from "../../i18n/messages.js";
 import { logger } from "../../logger.js";
 import {
   SlackAgentBlockSchema,
@@ -26,7 +27,14 @@ import {
 } from "./feedback.js";
 import { forgetSlackReplies, resetSlackRepliesForTests, takeSlackReply } from "./last-reply.js";
 
-const STREAM_ROTATE_AFTER_MS = 9 * 60 * 1000;
+/**
+ * When the card is closed and a new one opened, so the stream never reaches Slack's limit.
+ *
+ * Slack finalizes a stream ten minutes after it starts and turns every row still in
+ * `pending` or `in_progress` into `error`, which reads as a warning on a step that was fine.
+ * Closing before that keeps the icon honest.
+ */
+const STREAM_ROTATE_AFTER_MS = 8 * 60 * 1000;
 const PROCESSING_RENEW_AFTER_MS = 50 * 60 * 1000;
 /** A section block holds 3000 characters. The cut leaves room for the boundary. */
 const SECTION_TEXT_LIMIT = 2_900;
@@ -37,6 +45,12 @@ const SECTION_TEXT_LIMIT = 2_900;
  * before its first surface output. The beat is what keeps the thread from looking dead.
  */
 const PROCESSING_HEARTBEAT_MS = 60 * 1000;
+/** At most one automatic progress append per stream inside this window. */
+const AUTO_PROGRESS_MIN_INTERVAL_MS = 2_000;
+/** Automatic rows a card keeps. The oldest id is reused, so a long run stays short. */
+const AUTO_PROGRESS_ROWS = 10;
+/** A tool call open this long reads as a wait, not as work in progress. */
+const AUTO_PROGRESS_AWAITING_MS = 30_000;
 
 const RUN_FALLBACK_ERRORS = new Set(["missing_scope", "feature_disabled", "not_authorized"]);
 const TOOL_SOFT_ERRORS = new Set(["missing_scope", "feature_disabled", "not_agent_app"]);
@@ -134,8 +148,8 @@ const ToolContextSchema = z.object({
  * tool error, and the run keeps going so the model can still call `reply`.
  */
 export class SlackAgentSurfaceError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(text: string) {
+    super(text);
     this.name = "SlackAgentSurfaceError";
   }
 }
@@ -147,6 +161,8 @@ export interface SlackAgentRunTarget {
   threadTs: string;
   authorId?: string | undefined;
   block: SlackAgentBlock;
+  /** Locale of the trigger's system sentences. Absent reads as English. */
+  locale?: string | undefined;
 }
 
 interface SlackAgentApi {
@@ -168,6 +184,8 @@ interface TaskState {
   details?: string | undefined;
   output?: string | undefined;
   sources?: SlackStreamSource[] | undefined;
+  /** Set when the Hub closed this row as failed because the run died, not the step. */
+  failedByHub?: boolean | undefined;
 }
 
 interface ThreadBook {
@@ -202,12 +220,31 @@ interface ExecutionStream {
   explicitTaskIds: Set<string>;
   /** What this execution does with free assistant text, fixed when the stream is created. */
   assistantTextMode: SlackAgentAssistantText;
+  /** Progress the Hub draws by itself from the agent stream. */
+  progress: AutoProgress;
   /** Full assistant text already streamed, keyed by message id. */
   assistantText: Map<string, string>;
   /** Last message id that produced text. `all` uses it to separate two messages. */
   lastAssistantMessageId: string | undefined;
   /** Set once `final` streamed its message, so a later close does not repeat it. */
   finalAssistantSent: boolean;
+}
+
+/**
+ * The row the Hub keeps for the step the agent is on, without waiting for the model.
+ *
+ * One row per tool call, and the oldest id is reused after `AUTO_PROGRESS_ROWS`, so a run
+ * with a hundred calls still has a short card. Chunks wait here for the rate limit instead
+ * of one Slack call per stream item.
+ */
+interface AutoProgress {
+  /** Next row number. The row id is it modulo `AUTO_PROGRESS_ROWS`. */
+  next: number;
+  /** The tool call still running, which the beat keeps refreshed. */
+  open: { callId: string; rowId: string; tool: string; since: number } | undefined;
+  pending: SlackStreamChunk[];
+  timer: ReturnType<typeof setTimeout> | undefined;
+  lastSentAt: number;
 }
 
 const threads = new Map<string, ThreadBook>();
@@ -250,6 +287,9 @@ export function bindSlackAgentClient(client: SlackBotClient): void {
 /** Clears the in-memory books. Tests call this so one case cannot see another case's stream. */
 export function resetSlackAgentSurfaceForTests(): void {
   for (const book of threads.values()) stopProcessingHeartbeat(book);
+  for (const stream of streams.values()) {
+    if (stream.progress.timer !== undefined) clearTimeout(stream.progress.timer);
+  }
   threads.clear();
   streams.clear();
   stoppedThreads.clear();
@@ -924,6 +964,10 @@ export async function projectSlackAgentTimeline(input: {
       await projectAssistantText(api, bookFor(target), target, input.executionId, input.item);
       return;
     }
+    if (input.item["type"] === "tool_call") {
+      await projectToolCall(api, bookFor(target), target, input.executionId, input.item);
+      return;
+    }
     if (input.item["type"] === "diff") {
       await projectDiff(boundClient, bookFor(target), target, input.executionId, input.item);
     }
@@ -931,6 +975,256 @@ export async function projectSlackAgentTimeline(input: {
     if (error instanceof SlackAgentSurfaceError) return;
     reportSlackFailure(error, "slack.agent.mirror", target);
   }
+}
+
+/**
+ * Draws one tool call on the card, so the thread moves while the model works.
+ *
+ * The row is the tool name and how long it has been running. Arguments never leave the
+ * machine, so nothing an argument carries can reach the channel. A call the model also staged
+ * keeps its own row: this one has a `hub:` id and never touches it.
+ *
+ * @param api - Agent surface calls of the workspace bot
+ * @param book - The thread book
+ * @param target - Channel and thread of the run
+ * @param executionId - Run that emitted the call
+ * @param item - Timeline item the daemon emitted
+ * @returns Nothing
+ */
+async function projectToolCall(
+  api: SlackAgentApi,
+  book: ThreadBook,
+  target: SlackAgentRunTarget,
+  executionId: string,
+  item: Record<string, unknown>,
+): Promise<void> {
+  const callId = typeof item["callId"] === "string" ? item["callId"] : undefined;
+  const name = typeof item["name"] === "string" ? item["name"].trim() : "";
+  if (callId === undefined || name.length === 0) return;
+  const stream = executionStream(executionId, target);
+  const status = slackToolStatus(item["status"]);
+  const progress = stream.progress;
+  if (status === "in_progress") {
+    // A new call takes the next row. A repeat of the open one only refreshes that row,
+    // because the daemon may send the same call more than once.
+    if (progress.open?.callId !== callId) {
+      const rowId = `hub:${String(progress.next % AUTO_PROGRESS_ROWS)}`;
+      progress.next += 1;
+      progress.open = { callId, rowId, tool: readableToolName(name), since: clock() };
+    }
+    enqueueProgress(
+      api,
+      book,
+      target,
+      stream,
+      progressChunk(stream, target, progress.open, "in_progress"),
+    );
+    return;
+  }
+  const open = progress.open;
+  if (open?.callId !== callId) return;
+  progress.open = undefined;
+  enqueueProgress(api, book, target, stream, progressChunk(stream, target, open, status));
+}
+
+/**
+ * Marks the open step done and sends whatever the rate limit was holding.
+ *
+ * @param api - Agent surface calls of the workspace bot
+ * @param book - The thread book
+ * @param target - Channel and thread of the run
+ * @param stream - The execution's stream, when it has one
+ * @param session - Session the card closes with
+ * @returns Nothing
+ */
+async function settleOpenStep(
+  api: SlackAgentApi,
+  book: ThreadBook,
+  target: SlackAgentRunTarget,
+  stream: ExecutionStream | undefined,
+  session: SlackAgentSessionStatus,
+): Promise<void> {
+  if (stream === undefined) return;
+  closeOpenStep(api, book, target, stream, session);
+  // The rows the rate limit was holding belong on the card this call is about to close.
+  await flushProgress(api, book, target, stream);
+}
+
+/**
+ * Marks the step that was still running as done when the card closes.
+ *
+ * A rotation keeps it open because the run continues on the next card, and a step that
+ * failed keeps its error instead of turning into a success.
+ *
+ * @param api - Agent surface calls of the workspace bot
+ * @param book - The thread book
+ * @param target - Channel and thread of the run
+ * @param stream - The execution's stream
+ * @param session - Session the card closes with
+ * @returns Nothing
+ */
+function closeOpenStep(
+  api: SlackAgentApi,
+  book: ThreadBook,
+  target: SlackAgentRunTarget,
+  stream: ExecutionStream,
+  session: SlackAgentSessionStatus,
+): void {
+  const open = stream.progress.open;
+  if (session === "processing" || open === undefined) return;
+  stream.progress.open = undefined;
+  if (stream.tasks.get(open.rowId)?.status === "error") return;
+  enqueueProgress(api, book, target, stream, progressChunk(stream, target, open, "complete"));
+}
+
+/**
+ * The card row for one tool call, in the trigger's locale.
+ *
+ * @param target - Channel and thread of the run
+ * @param progress - The call the row belongs to
+ * @param status - Whether the call is running, done, or failed
+ * @returns The `task_update` chunk
+ */
+function progressChunk(
+  stream: ExecutionStream,
+  target: SlackAgentRunTarget,
+  progress: { rowId: string; tool: string; since: number },
+  status: SlackStreamTaskStatus,
+): SlackStreamChunk {
+  const elapsed = Math.max(0, clock() - progress.since);
+  const details =
+    status === "in_progress" && elapsed >= AUTO_PROGRESS_AWAITING_MS
+      ? message(target.locale, "progress.awaiting", {
+          duration: formatElapsed(target.locale, elapsed),
+        })
+      : formatElapsed(target.locale, elapsed);
+  // Kept on the stream like any other task, so a rotation resends it and a later run of
+  // this thread carries the step forward.
+  return taskChunk(
+    rememberTask(stream, { id: progress.rowId, title: progress.tool, status, details }),
+  );
+}
+
+/**
+ * Holds a progress chunk until the rate limit opens, then sends what is waiting.
+ *
+ * @param api - Agent surface calls of the workspace bot
+ * @param book - The thread book
+ * @param target - Channel and thread of the run
+ * @param stream - The execution's stream
+ * @param chunk - Row to draw
+ * @returns Nothing
+ */
+function enqueueProgress(
+  api: SlackAgentApi,
+  book: ThreadBook,
+  target: SlackAgentRunTarget,
+  stream: ExecutionStream,
+  chunk: SlackStreamChunk,
+): void {
+  const progress = stream.progress;
+  progress.pending.push(chunk);
+  if (progress.timer !== undefined) return;
+  const wait = Math.max(0, AUTO_PROGRESS_MIN_INTERVAL_MS - (clock() - progress.lastSentAt));
+  const timer = setTimeout(() => {
+    progress.timer = undefined;
+    flushProgress(api, book, target, stream).catch((error: unknown) => {
+      reportSlackFailure(error, "slack.agent.progress", target);
+    });
+  }, wait);
+  // A pending beat must not keep the process alive on its own.
+  timer.unref();
+  progress.timer = timer;
+}
+
+/**
+ * Sends every progress chunk the rate limit held, if any.
+ *
+ * @param api - Agent surface calls of the workspace bot
+ * @param book - The thread book
+ * @param target - Channel and thread of the run
+ * @param stream - The execution's stream
+ * @returns Nothing
+ */
+async function flushProgress(
+  api: SlackAgentApi,
+  book: ThreadBook,
+  target: SlackAgentRunTarget,
+  stream: ExecutionStream,
+): Promise<void> {
+  const progress = stream.progress;
+  if (progress.timer !== undefined) {
+    clearTimeout(progress.timer);
+    progress.timer = undefined;
+  }
+  if (progress.pending.length === 0) return;
+  const chunks = progress.pending;
+  progress.pending = [];
+  progress.lastSentAt = clock();
+  await deliver(api, book, target, stream, chunks);
+}
+
+/**
+ * Closes a card that has been open long enough, before Slack's own limit closes it.
+ *
+ * Slack ends a stream ten minutes after it starts and marks every row that is still
+ * `pending` or `in_progress` as `error`, so a silent run would show a warning on a step that
+ * never failed. The beat closes the card with the session still `processing`, and the next
+ * output opens the following one from the same tasks.
+ *
+ * @param api - Agent surface calls of the workspace bot
+ * @param book - The thread book
+ * @param target - Channel and thread of the run
+ * @returns Nothing
+ */
+async function rotateExpiredStreams(
+  api: SlackAgentApi,
+  book: ThreadBook,
+  target: SlackAgentRunTarget,
+): Promise<void> {
+  for (const stream of streamsFor(target)) {
+    if (stream.ts === undefined || stream.openedAt === undefined) continue;
+    if (clock() - stream.openedAt < STREAM_ROTATE_AFTER_MS) continue;
+    await closeStream(api, target, stream, "processing");
+  }
+}
+
+/**
+ * Refreshes the running row with the time it has been open.
+ *
+ * @param api - Agent surface calls of the workspace bot
+ * @param book - The thread book
+ * @param target - Channel and thread of the run
+ * @returns Nothing
+ */
+function refreshProgress(api: SlackAgentApi, book: ThreadBook, target: SlackAgentRunTarget): void {
+  for (const stream of streamsFor(target)) {
+    const open = stream.progress.open;
+    if (open === undefined) continue;
+    enqueueProgress(api, book, target, stream, progressChunk(stream, target, open, "in_progress"));
+  }
+}
+
+/**
+ * The tool name a person reads. The MCP prefix a daemon adds is dropped.
+ *
+ * @param name - Tool name as the agent called it
+ * @returns The name without `mcp__server__`
+ */
+function readableToolName(name: string): string {
+  return name.replace(/^mcp__[^_]+__/u, "");
+}
+
+/**
+ * Maps a timeline tool status onto the card.
+ *
+ * @param value - Status the daemon reported
+ * @returns Running unless the call clearly finished
+ */
+function slackToolStatus(value: unknown): SlackStreamTaskStatus {
+  if (value === "completed" || value === "complete") return "complete";
+  if (value === "failed" || value === "error") return "error";
+  return "in_progress";
 }
 
 async function projectTodo(
@@ -1140,6 +1434,7 @@ function targetFromRun(
   }
   const parsed = SlackAgentBlockSchema.safeParse(block);
   if (!parsed.success) return undefined;
+  const locale = outputContext["locale"];
   return {
     organizationId,
     teamId,
@@ -1147,6 +1442,7 @@ function targetFromRun(
     threadTs,
     authorId: readAuthorId(triggerContext),
     block: parsed.data,
+    ...(typeof locale === "string" ? { locale } : {}),
   };
 }
 
@@ -1262,6 +1558,7 @@ async function closeModelStream(
   text: string | undefined,
   choices: readonly SlackChoice[] | undefined,
 ): Promise<void> {
+  await settleOpenStep(api, book, target, stream, session);
   const choiceBlocks = choices === undefined ? [] : slackChoiceBlocks(choices);
   const feedback = session === "processing" ? [] : slackFeedbackBlocks();
   const blocks =
@@ -1544,6 +1841,10 @@ function startProcessingHeartbeat(
 ): void {
   stopProcessingHeartbeat(book);
   const beat = setInterval(() => {
+    refreshProgress(api, book, target);
+    rotateExpiredStreams(api, book, target).catch((error: unknown) => {
+      reportSlackFailure(error, "slack.agent.stream.rotate", target);
+    });
     refreshProcessing(api, book, target).catch((error: unknown) => {
       reportSlackFailure(error, "slack.agent.session.heartbeat", target);
     });
@@ -1571,6 +1872,8 @@ async function closeStream(
   stream: ExecutionStream,
   session: SlackAgentSessionStatus,
 ): Promise<void> {
+  await settleOpenStep(api, bookFor(target), target, stream, session);
+  // Whatever the rate limit was holding lands before the card closes.
   if (stream.ts === undefined) return;
   const blocks = session === "processing" ? undefined : slackFeedbackBlocks();
   // A rotation keeps the buffered text for the next stream. Only the final close sends it.
@@ -1600,7 +1903,10 @@ async function markInProgressFailed(
 ): Promise<void> {
   const failing = [...stream.tasks.values()].filter((task) => task.status === "in_progress");
   if (failing.length === 0) return;
-  for (const task of failing) task.status = "error";
+  for (const task of failing) {
+    task.status = "error";
+    task.failedByHub = true;
+  }
   if (stream.ts === undefined) return;
   const marked = await api.appendAgentStream({
     organizationId: target.organizationId,
@@ -1736,15 +2042,37 @@ function executionStream(executionId: string, target: SlackAgentRunTarget): Exec
       target.block.display === "plan" ? (target.block.plan_title ?? carried?.planTitle) : undefined,
     ts: undefined,
     openedAt: undefined,
-    tasks: new Map(carried?.tasks),
+    tasks: carriedTasks(carried),
     explicitTaskIds: new Set(carried?.explicitTaskIds),
     assistantTextMode: target.block.assistant_text ?? "all",
+    progress: { next: 0, open: undefined, pending: [], timer: undefined, lastSentAt: 0 },
     assistantText: new Map(),
     lastAssistantMessageId: undefined,
     finalAssistantSent: false,
   };
   streams.set(executionId, created);
   return created;
+}
+
+/**
+ * The steps a resumed run starts from.
+ *
+ * A row the Hub closed as failed belonged to the run that died, so it comes back as pending
+ * instead of a warning this attempt did not earn. A step the model itself failed keeps its
+ * error.
+ *
+ * @param carried - The card the thread's last run left, when it had one
+ * @returns The task map of the new stream
+ */
+function carriedTasks(carried: ExecutionStream | undefined): Map<string, TaskState> {
+  const tasks = new Map<string, TaskState>();
+  for (const [id, task] of carried?.tasks ?? []) {
+    tasks.set(
+      id,
+      task.failedByHub === true ? { ...task, status: "pending", failedByHub: false } : task,
+    );
+  }
+  return tasks;
 }
 
 function streamsFor(target: SlackAgentRunTarget): ExecutionStream[] {
@@ -1757,6 +2085,9 @@ function forgetStreams(target: SlackAgentRunTarget): void {
   const book = threads.get(key);
   for (const [executionId, stream] of streams) {
     if (stream.threadKey !== key) continue;
+    // A pending progress beat belongs to this run only.
+    if (stream.progress.timer !== undefined) clearTimeout(stream.progress.timer);
+    stream.progress.timer = undefined;
     // The next run of this thread reopens what this one left on screen.
     if (book !== undefined && stream.tasks.size > 0) book.lastStream = stream;
     streams.delete(executionId);
@@ -1929,9 +2260,9 @@ function readAuthorId(triggerContext: unknown): string | undefined {
   if (!isRecord(event)) return undefined;
   const slack = event["slack"];
   if (!isRecord(slack)) return undefined;
-  const message = slack["trigger_message"];
-  if (!isRecord(message)) return undefined;
-  const author = message["author"];
+  const triggerMessage = slack["trigger_message"];
+  if (!isRecord(triggerMessage)) return undefined;
+  const author = triggerMessage["author"];
   if (!isRecord(author)) return undefined;
   const id = author["id"];
   return typeof id === "string" && id.length > 0 ? id : undefined;

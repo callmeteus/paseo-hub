@@ -122,6 +122,8 @@ export interface MessageCatalog {
   "duration.seconds": (params: MessageParams) => string;
   /** A whole number of minutes, already chosen by the caller. */
   "duration.minutes": (params: MessageParams) => string;
+  /** The step the Hub shows by itself when a tool has been running for a while. */
+  "progress.awaiting": (params: MessageParams) => string;
   /** Agent-facing steer sent once before the hard deadline. `remaining` is already formatted. */
   "agent.deadline.warning": (params: MessageParams) => string;
 }
@@ -244,6 +246,7 @@ export const en: MessageCatalog = {
     "When this trigger continues the conversation, the next message there resumes this same agent.",
   "duration.seconds": (params) => counted(params, "second", "seconds"),
   "duration.minutes": (params) => counted(params, "minute", "minutes"),
+  "progress.awaiting": (params) => `Waiting · ${text(params, "duration")}`,
   "agent.deadline.warning": (params) =>
     `Time left: ${text(params, "remaining")}. Deliver what you already have before this run is stopped: open a draft pull request, or reply with the current state and the path of the work, then end your turn.`,
 };
@@ -359,6 +362,7 @@ export const ptBR: MessageCatalog = {
     "Quando este gatilho continua a conversa, a próxima mensagem de lá retoma este mesmo agente.",
   "duration.seconds": (params) => counted(params, "segundo", "segundos"),
   "duration.minutes": (params) => counted(params, "minuto", "minutos"),
+  "progress.awaiting": (params) => `Aguardando · ${text(params, "duration")}`,
   "agent.deadline.warning": (params) =>
     `Tempo restante: ${text(params, "remaining")}. Entregue o que já tiver antes desta execução ser encerrada: abra um pull request em rascunho ou responda com o estado e o caminho do trabalho, e termine o turno.`,
 };
@@ -444,6 +448,7 @@ export const MESSAGE_KEYS: readonly MessageKey[] = [
   "agent.question.resumes",
   "duration.seconds",
   "duration.minutes",
+  "progress.awaiting",
   "agent.deadline.warning",
 ];
 
@@ -498,6 +503,28 @@ export function message(
  * @returns The formatted remainder
  */
 export function formatRemaining(locale: string | undefined, ms: number): string {
+  return formatDuration(locale, ms);
+}
+
+/**
+ * How long a step has been running, in a phrase a person could read.
+ *
+ * @param locale - Locale of the trigger, or undefined for English
+ * @param ms - Milliseconds elapsed, zero or more
+ * @returns The formatted duration
+ */
+export function formatElapsed(locale: string | undefined, ms: number): string {
+  return formatDuration(locale, ms);
+}
+
+/**
+ * Under a minute the value is seconds. From a minute up it is whole minutes.
+ *
+ * @param locale - Locale of the trigger, or undefined for English
+ * @param ms - Milliseconds, zero or more
+ * @returns The formatted duration
+ */
+function formatDuration(locale: string | undefined, ms: number): string {
   const seconds = Math.max(1, Math.round(ms / 1000));
   if (seconds < 60) return message(locale, "duration.seconds", { count: seconds });
   return message(locale, "duration.minutes", { count: Math.max(1, Math.round(seconds / 60)) });

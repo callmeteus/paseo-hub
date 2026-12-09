@@ -69,7 +69,7 @@ describe("Slack agent surface", () => {
     });
   });
 
-  it("rotates the stream at 9 minutes and renews processing after 50", async () => {
+  it("rotates the stream at 8 minutes and renews processing after 50", async () => {
     let now = 1_000_000;
     setSlackAgentClockForTests(() => now);
     const { client, calls } = surfaceClient();
@@ -186,6 +186,274 @@ describe("Slack agent surface", () => {
       const finished = calls.filter((call) => call.method === "status").length;
       await vi.advanceTimersByTimeAsync(6 * MINUTE);
       assert.equal(calls.filter((call) => call.method === "status").length, finished);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("draws a tool call from the stream and moves the same row when it ends", async () => {
+    vi.useFakeTimers();
+    try {
+      let now = 1_000_000;
+      setSlackAgentClockForTests(() => now);
+      const { client, calls } = surfaceClient();
+      bindSlackAgentClient(client);
+      const block = { display: "timeline" as const };
+      const launch = context(block);
+      assert.equal(await beginSlackAgentRun(client, runTarget(block)), "agent");
+
+      await projectSlackAgentTimeline({
+        executionId: "exec-1",
+        outputContext: launch.outputContext,
+        triggerContext: launch.triggerContext,
+        item: { type: "tool_call", callId: "call-1", name: "shell", status: "running" },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const opened = calls.find((call) => call.method === "start");
+      const row = (opened?.input.chunks ?? []).find((chunk) => chunk.id?.startsWith("hub:"));
+      assert.equal(row?.title, "shell");
+      assert.equal(row?.status, "in_progress");
+      assert.equal(row?.details, "1 second");
+
+      now += 5_000;
+      await projectSlackAgentTimeline({
+        executionId: "exec-1",
+        outputContext: launch.outputContext,
+        triggerContext: launch.triggerContext,
+        item: { type: "tool_call", callId: "call-1", name: "shell", status: "completed" },
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      const appended = calls
+        .filter((call) => call.method === "append")
+        .flatMap((call) => call.input.chunks ?? [])
+        .filter((chunk) => chunk.id === row?.id);
+      assert.equal(appended.length, 1);
+      assert.equal(appended[0]?.status, "complete");
+      assert.equal(appended[0]?.details, "5 seconds");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("turns a long tool call into a waiting row in the trigger's locale", async () => {
+    vi.useFakeTimers();
+    try {
+      let now = 1_000_000;
+      setSlackAgentClockForTests(() => now);
+      const { client, calls } = surfaceClient();
+      bindSlackAgentClient(client);
+      const block = { display: "timeline" as const };
+      const launch = context(block, "C1", "pt-BR");
+      const target = { ...runTarget(block), locale: "pt-BR" };
+      assert.equal(await beginSlackAgentRun(client, target), "agent");
+
+      await projectSlackAgentTimeline({
+        executionId: "exec-1",
+        outputContext: launch.outputContext,
+        triggerContext: launch.triggerContext,
+        item: { type: "tool_call", callId: "call-1", name: "lm_prod_exec", status: "running" },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      now += 61_000;
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      const details = calls
+        .filter((call) => call.method === "append")
+        .flatMap((call) => call.input.chunks ?? [])
+        .map((chunk) => chunk.details)
+        .filter((detail) => detail?.startsWith("Aguardando"));
+      assert.deepEqual(details, ["Aguardando · 1 minuto"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("sends one append for a burst of tool calls", async () => {
+    vi.useFakeTimers();
+    try {
+      let now = 1_000_000;
+      setSlackAgentClockForTests(() => now);
+      const { client, calls } = surfaceClient();
+      bindSlackAgentClient(client);
+      const block = { display: "timeline" as const };
+      const launch = context(block);
+      assert.equal(await beginSlackAgentRun(client, runTarget(block)), "agent");
+
+      for (const callId of ["call-1", "call-2", "call-3"]) {
+        await projectSlackAgentTimeline({
+          executionId: "exec-1",
+          outputContext: launch.outputContext,
+          triggerContext: launch.triggerContext,
+          item: { type: "tool_call", callId, name: "read", status: "running" },
+        });
+      }
+      await vi.advanceTimersByTimeAsync(0);
+
+      const sends = calls.filter((call) => call.method === "start" || call.method === "append");
+      assert.equal(sends.length, 1);
+      assert.equal(sends[0]?.input.chunks?.length, 3);
+      assert.deepEqual(
+        sends[0]?.input.chunks?.map((chunk) => chunk.id),
+        ["hub:0", "hub:1", "hub:2"],
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("puts no argument of the call on the card and leaves the model's rows alone", async () => {
+    vi.useFakeTimers();
+    try {
+      let now = 1_000_000;
+      setSlackAgentClockForTests(() => now);
+      const { client, calls } = surfaceClient();
+      bindSlackAgentClient(client);
+      const block = { display: "timeline" as const };
+      const launch = context(block);
+      assert.equal(await beginSlackAgentRun(client, runTarget(block)), "agent");
+      await runTool(
+        client,
+        "slack.agent.stage",
+        { id: "read", title: "Lendo o repositório", status: "in_progress" },
+        launch,
+      );
+
+      await projectSlackAgentTimeline({
+        executionId: "exec-1",
+        outputContext: launch.outputContext,
+        triggerContext: launch.triggerContext,
+        item: {
+          type: "tool_call",
+          callId: "call-1",
+          name: "shell",
+          status: "running",
+          detail: { input: { command: "curl -H 'Authorization: Bearer TOKEN123'" } },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const chunks = calls
+        .filter((call) => call.method === "start" || call.method === "append")
+        .flatMap((call) => call.input.chunks ?? []);
+      assert.equal(
+        chunks.some((chunk) => JSON.stringify(chunk).includes("TOKEN123")),
+        false,
+      );
+      const staged = chunks.find((chunk) => chunk.id === "read");
+      assert.equal(staged?.title, "Lendo o repositório");
+      assert.equal(staged?.status, "in_progress");
+      assert.equal(
+        chunks.some((chunk) => chunk.id === "hub:0" && chunk.title === "shell"),
+        true,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves the last step done when the card closes", async () => {
+    vi.useFakeTimers();
+    try {
+      let now = 1_000_000;
+      setSlackAgentClockForTests(() => now);
+      const { client, calls } = surfaceClient();
+      bindSlackAgentClient(client);
+      const block = { display: "timeline" as const };
+      const launch = context(block);
+      const target = runTarget(block);
+      assert.equal(await beginSlackAgentRun(client, target), "agent");
+      await projectSlackAgentTimeline({
+        executionId: "exec-1",
+        outputContext: launch.outputContext,
+        triggerContext: launch.triggerContext,
+        item: { type: "tool_call", callId: "call-1", name: "shell", status: "running" },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      now += 10_000;
+      await runTool(client, "slack.agent.finish", { session: "suspended" }, launch);
+
+      const row = calls
+        .filter((call) => call.method === "start" || call.method === "append")
+        .flatMap((call) => call.input.chunks ?? [])
+        .toReversed()
+        .find((chunk) => chunk.id === "hub:0");
+      assert.equal(row?.status, "complete");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reopens a step the Hub closed as failed as pending, keeping the model's own error", async () => {
+    const { client, calls } = surfaceClient();
+    const block = { display: "timeline" as const };
+    const launch = context(block);
+    const target = runTarget(block);
+    assert.equal(await beginSlackAgentRun(client, target), "agent");
+    await runTool(
+      client,
+      "slack.agent.stage",
+      { id: "build", title: "Compilando o backend", status: "in_progress" },
+      launch,
+    );
+    await runTool(
+      client,
+      "slack.agent.tool",
+      { id: "send", title: "Enviando o backend", status: "error" },
+      launch,
+    );
+    await finishSlackAgentRun(client, target, "failure");
+
+    const closed = calls.length;
+    assert.equal(await beginSlackAgentRun(client, target), "agent");
+    await runTool(
+      client,
+      "slack.agent.stage",
+      { id: "next", title: "Tentando de novo", status: "in_progress" },
+      launch,
+      { executionId: "exec-2" },
+    );
+
+    const reopened = calls
+      .slice(closed)
+      .filter((call) => call.method === "start" || call.method === "append")
+      .flatMap((call) => call.input.chunks ?? []);
+    assert.equal(reopened.find((chunk) => chunk.id === "build")?.status, "pending");
+    assert.equal(reopened.find((chunk) => chunk.id === "send")?.status, "error");
+  });
+
+  it("closes the card from the beat before Slack's ten-minute limit", async () => {
+    vi.useFakeTimers();
+    try {
+      let now = 1_000_000;
+      setSlackAgentClockForTests(() => now);
+      const { client, calls } = surfaceClient();
+      bindSlackAgentClient(client);
+      const block = { display: "timeline" as const };
+      const launch = context(block);
+      assert.equal(await beginSlackAgentRun(client, runTarget(block)), "agent");
+      await runTool(
+        client,
+        "slack.agent.stage",
+        { id: "build", title: "Compilando o backend", status: "in_progress" },
+        launch,
+      );
+
+      now += 8 * MINUTE + 1_000;
+      await vi.advanceTimersByTimeAsync(8 * MINUTE);
+
+      const stopped = calls.filter((call) => call.method === "stop");
+      assert.equal(stopped.length, 1);
+      assert.equal(stopped[0]?.input.sessionStatus, "processing");
+      const failed = calls
+        .filter((call) => call.method === "start" || call.method === "append")
+        .flatMap((call) => call.input.chunks ?? [])
+        .some((chunk) => chunk.status === "error");
+      assert.equal(failed, false);
     } finally {
       vi.useRealTimers();
     }
@@ -839,6 +1107,7 @@ function runTarget(block: SlackAgentRunTarget["block"]): SlackAgentRunTarget {
 function context(
   block: SlackAgentRunTarget["block"],
   channelId = "C1",
+  locale?: string,
 ): Pick<OutputExecutionInput, "outputContext" | "triggerContext"> {
   return {
     outputContext: {
@@ -847,6 +1116,7 @@ function context(
       teamId: "T1",
       channelId,
       threadTs: "1.1",
+      ...(locale === undefined ? {} : { locale }),
       slackAgent: block,
     },
     triggerContext: { event: { slack: { trigger_message: { author: { id: "U1" } } } } },
@@ -908,7 +1178,14 @@ interface RecordedCall {
     messageTs?: string;
     content?: string;
     text?: string;
-    chunks?: Array<{ type: string; title?: string; status?: string; id?: string; text?: string }>;
+    chunks?: Array<{
+      type: string;
+      title?: string;
+      status?: string;
+      id?: string;
+      text?: string;
+      details?: string;
+    }>;
   };
 }
 
