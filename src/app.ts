@@ -110,6 +110,7 @@ export interface HubOperations {
   handleOrganizationDaemonRevocation(request: Request, daemonId: string): Promise<Response>;
   handleSessionCapabilities(request: Request, sessionId: string): Promise<Response>;
   handleExecutionCapabilities(request: Request, executionId: string): Promise<Response>;
+  handleExecutionOutput(request: Request, executionId: string, type: string): Promise<Response>;
   handleAttachmentDownload(
     request: Request,
     executionId: string,
@@ -394,6 +395,10 @@ export function createHubApplication(options: HubRuntimeOptions): HubApplication
       capabilityServer === null
         ? databaseUnavailable()
         : capabilityServer.handle(request, executionId),
+    handleExecutionOutput: (request, executionId, type) =>
+      capabilityServer === null
+        ? databaseUnavailable()
+        : capabilityServer.handleOutput(request, executionId, type),
     handleAttachmentDownload: (request, executionId, attachmentId) =>
       attachments === undefined
         ? databaseUnavailable()

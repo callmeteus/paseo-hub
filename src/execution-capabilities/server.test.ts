@@ -1153,6 +1153,126 @@ describe("execution capability MCP boundary", () => {
   });
 });
 
+describe("execution output door", () => {
+  function stageCapability(calls: Array<Record<string, unknown>>): OutputCapability {
+    return {
+      type: "test.stage",
+      tool: {
+        name: "test_stage",
+        description: "Moves one row of a card.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            id: { type: "string", minLength: 1 },
+            title: { type: "string", minLength: 1 },
+            status: { type: "string", enum: ["pending", "in_progress", "complete", "error"] },
+          },
+          required: ["id", "title", "status"],
+          additionalProperties: false,
+        },
+      },
+      execute: async (input) => {
+        calls.push(input.args);
+      },
+    };
+  }
+
+  async function stageFixture(calls: Array<Record<string, unknown>>) {
+    return capabilityFixture(
+      undefined,
+      "succeeded",
+      1,
+      undefined,
+      false,
+      ["test.stage"],
+      replyOutputTool,
+      [stageCapability(calls)],
+    );
+  }
+
+  function outputRequest(
+    fixture: Awaited<ReturnType<typeof stageFixture>>,
+    type: string,
+    body: string,
+    token: string | null = "token",
+  ): Promise<Response> {
+    return fixture.server.handleOutput(
+      new Request(
+        `https://hub.test/agent-executions/${fixture.executionId}/outputs/${encodeURIComponent(type)}`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(token === null ? {} : { authorization: `Bearer ${token}` }),
+          },
+          body,
+        },
+      ),
+      fixture.executionId,
+      type,
+    );
+  }
+
+  it("runs an allowed output with the execution token and no model turn", async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const fixture = await stageFixture(calls);
+    const response = await outputRequest(
+      fixture,
+      "test.stage",
+      JSON.stringify({ id: "row-1", title: "Compiling", status: "in_progress" }),
+    );
+    assert.equal(response.status, 202);
+    assert.deepEqual(calls, [{ id: "row-1", title: "Compiling", status: "in_progress" }]);
+    assert.equal(fixture.completions.length, 0);
+  });
+
+  it("refuses an output this execution was not allowed to use", async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const fixture = await stageFixture(calls);
+    const response = await outputRequest(
+      fixture,
+      "slack.agent.stage",
+      JSON.stringify({ id: "row-1", title: "Compiling", status: "in_progress" }),
+    );
+    assert.equal(response.status, 409);
+    assert.equal(calls.length, 0);
+  });
+
+  it("enforces the output schema before running it", async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const fixture = await stageFixture(calls);
+    const response = await outputRequest(fixture, "test.stage", JSON.stringify({ id: "row-1" }));
+    assert.equal(response.status, 400);
+    assert.equal(calls.length, 0);
+  });
+
+  it("rejects a call without the execution token", async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const fixture = await stageFixture(calls);
+    const response = await outputRequest(
+      fixture,
+      "test.stage",
+      JSON.stringify({ id: "row-1", title: "Compiling", status: "in_progress" }),
+      null,
+    );
+    assert.equal(response.status, 401);
+    assert.equal(calls.length, 0);
+  });
+
+  it("refuses the door once the execution is no longer live", async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const fixture = await stageFixture(calls);
+    await fixture.database.transitionAgentExecution(fixture.executionId, "failed");
+    const response = await outputRequest(
+      fixture,
+      "test.stage",
+      JSON.stringify({ id: "row-1", title: "Compiling", status: "in_progress" }),
+    );
+    assert.equal(response.status, 409);
+    assert.equal(calls.length, 0);
+  });
+});
+
 const slackOutputContext = {
   provider: "slack",
   teamId: "T1",

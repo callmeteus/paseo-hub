@@ -188,13 +188,19 @@ describe("daemon enrollment and execution", () => {
         { kind: "mcp", server: "hub", tool: "feedback_search" },
       ],
     });
-    assert.deepEqual(agent.env, {
+    if (!isRecord(agent.env)) assert.fail("agent env is not an object");
+    const { PASEO_HUB_EXECUTION_TOKEN: rawExecutionToken, ...agentEnv } = agent.env;
+    assert.equal(typeof rawExecutionToken, "string");
+    assert.match(String(rawExecutionToken), /^[A-Za-z0-9_-]{40,}$/);
+    assert.deepEqual(agentEnv, {
       USER_DEFINED: "yes",
       PASEO_AGENT_PROVIDER: "opencode",
       PASEO_AGENT_MODE: "full-access",
       PASEO_HUB_CONFIG_JSON: JSON.stringify({
         triggers: [{ name: "discord-ping" }],
       }),
+      PASEO_HUB_EXECUTION_ID: execution.id,
+      PASEO_HUB_EXECUTION_OUTPUTS_URL: `${hub.originUrl()}/agent-executions/${execution.id}/outputs`,
     });
     assert.deepEqual(agent.mcpServers, {
       hub: {

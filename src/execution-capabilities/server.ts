@@ -47,6 +47,15 @@ type JsonSchema = OutputToolSchema;
 export interface ExecutionCapabilityServer {
   handleSession(request: Request, sessionId: string): Promise<Response>;
   handle(request: Request, executionId: string): Promise<Response>;
+  /**
+   * Runs one output tool by its declared type, not by tool name.
+   *
+   * A background process the run started (a follow script, a watcher) can call this
+   * with the execution-scoped bearer token instead of waking the model. The same
+   * allowlist, schema, argument limits and denial rules as the tool call apply, so a
+   * process can never reach an output the run could not.
+   */
+  handleOutput(request: Request, executionId: string, type: string): Promise<Response>;
 }
 
 interface ExecutionCapabilityOptions {
@@ -180,7 +189,97 @@ export function createExecutionCapabilityServer(
       const server = createMcpServer(options, execution, token!, materializedOutputs);
       return serveMcp(request, executionId, server);
     },
+    async handleOutput(request, executionId, type) {
+      const token = readBearerToken(request.headers.get("authorization") ?? undefined);
+      const execution = await authenticateExecution(options.database, executionId, token);
+      if (execution === undefined) return Response.json({ error: "unauthorized" }, { status: 401 });
+      if (execution.status !== "spawning" && execution.status !== "running") {
+        return Response.json({ error: "execution_not_live" }, { status: 409 });
+      }
+      let materializedOutputs: readonly MaterializedOutputCapability[];
+      try {
+        materializedOutputs = options.outputs.materialize(
+          execution.launchIntent?.allowOutputs ?? [],
+          execution.outputContext,
+        );
+      } catch (error) {
+        const failure = reportFailure(error, {
+          operation: "execution_capability.materialize_outputs",
+          component: "execution_capabilities",
+          executionId,
+        });
+        return Response.json(
+          {
+            error: "required_output_capability_unavailable",
+            message: withReference(outputCapabilityMessage(error), failure.requestId),
+          },
+          { status: 409 },
+        );
+      }
+      const allowed = materializedOutputs.find((item) => item.declaration.type === type);
+      if (allowed === undefined) {
+        return Response.json(
+          {
+            error: "output_not_allowed",
+            message: `Output ${type} is not available to this execution.`,
+          },
+          { status: 409 },
+        );
+      }
+      let parsed: unknown;
+      try {
+        parsed = await request.json();
+      } catch {
+        return Response.json({ error: "invalid_json" }, { status: 400 });
+      }
+      if (!isArgumentRecord(parsed)) {
+        return Response.json({ error: "invalid_args" }, { status: 400 });
+      }
+      let result: Awaited<ReturnType<typeof callExecutionTool>>;
+      try {
+        result = await callExecutionTool(
+          options,
+          execution,
+          token!,
+          materializedOutputs,
+          allowed.capability.tool.name,
+          parsed,
+        );
+      } catch (error) {
+        if (error instanceof SlackAgentSurfaceError) {
+          return Response.json(
+            { error: "output_rejected", message: error.message },
+            { status: 409 },
+          );
+        }
+        reportFailure(error, {
+          operation: "execution_capability.output",
+          component: "execution_capabilities",
+          executionId,
+        });
+        return Response.json({ error: "output_failed" }, { status: 500 });
+      }
+      if (isToolFailure(result)) {
+        return Response.json({ ok: false, error: toolResultText(result) }, { status: 400 });
+      }
+      return Response.json({ ok: true }, { status: 202 });
+    },
   };
+}
+
+function isArgumentRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isToolFailure(result: { content: readonly { type: string; text?: string }[] }): boolean {
+  return "isError" in result && result.isError === true;
+}
+
+function toolResultText(result: { content: readonly { type: string; text?: string }[] }): string {
+  return result.content
+    .map((item) => (item.type === "text" ? (item.text ?? "") : ""))
+    .join(" ")
+    .trim();
 }
 
 async function serveMcp(request: Request, executionId: string, server: Server): Promise<Response> {
