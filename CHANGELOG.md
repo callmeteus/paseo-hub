@@ -11,6 +11,7 @@
 ### Changed
 
 - Unhandled provider event receipts expire automatically after seven days on every instance. Receipts routed to a trigger or still referenced by a run or attachment remain available.
+- `slack_finish` with choices puts the buttons under the message the same run already posted with `reply`, instead of sending a second message that carries only the buttons. A run that streamed a card keeps the buttons on the card, and a run that never replied still posts its own message.
 
 ## 0.11.0 - 2026-10-25
 

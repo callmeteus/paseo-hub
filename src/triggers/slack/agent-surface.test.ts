@@ -17,6 +17,8 @@ import {
 } from "./agent-surface.js";
 import { outputContextForSlackAgentStep, type SlackAgentOutcome } from "./agent-block.js";
 import type { SlackApiResult, SlackBotClient } from "./client.js";
+import { blocksAfterChoice, slackChoiceArrival, slackChoiceFromAction } from "./feedback.js";
+import { createSlackReplyExecutor } from "./reply.js";
 
 const MINUTE = 60 * 1000;
 
@@ -366,6 +368,137 @@ describe("Slack agent surface", () => {
     assert.equal(lastCall(stopped.calls, "stop")?.input.blocks, undefined);
   });
 
+  it("puts the choices on the reply the run already posted", async () => {
+    const { client, calls } = surfaceClient();
+    const block = { display: "plan" as const, feedback: true };
+    const launch = context(block);
+    await beginSlackAgentRun(client, runTarget(block));
+    const reply = createSlackReplyExecutor({ client });
+    await reply({
+      agentExecutionId: "exec-1",
+      toolType: "slack.reply",
+      args: { content: "O portal fica em afiliados.goldavirada.com.br." },
+      outputContext: launch.outputContext,
+      triggerContext: launch.triggerContext,
+    });
+    await runTool(
+      client,
+      "slack.agent.finish",
+      {
+        session: "suspended",
+        choices: [
+          { label: "Confirmar", value: "confirmar", style: "primary" },
+          { label: "Cancelar", value: "cancelar" },
+        ],
+      },
+      launch,
+    );
+
+    // One message: the buttons went onto the reply instead of a message of their own.
+    assert.equal(calls.filter((call) => call.method === "message").length, 1);
+    const update = lastCall(calls, "update");
+    assert.equal(update?.input.messageTs, "1.500");
+    assert.equal(update?.input.text, "O portal fica em afiliados.goldavirada.com.br.");
+    assert.deepEqual(blockTypes(update?.input.blocks), ["section", "actions", "context_actions"]);
+    assert.equal(
+      stringField(update?.input.blocks?.[0], "type"),
+      "section",
+      "the reply text stays above the buttons",
+    );
+    assert.deepEqual(choiceActionIds(update), ["paseo_choice_0", "paseo_choice_1"]);
+    assert.deepEqual(choiceValues(update), ["confirmar", "cancelar"]);
+
+    // A click on that message still reaches the agent, and the text stays above the line.
+    const action = choiceElements(update)[0];
+    const label = isRecord(action?.["text"]) ? stringField(action["text"], "text") : undefined;
+    const choice = slackChoiceFromAction({
+      action_id: stringField(action, "action_id") ?? "",
+      value: stringField(action, "value"),
+      text: { text: label },
+    });
+    assert.deepEqual(choice, { label: "Confirmar", value: "confirmar" });
+    assert.equal(
+      slackChoiceArrival(choice ?? { label: "", value: "" }),
+      'The person chose "Confirmar" (confirmar).',
+    );
+    const after = blocksAfterChoice(update?.input.blocks ?? [], "Confirmar", "<@U1>", "pt-BR");
+    assert.deepEqual(blockTypes(after), ["section", "context", "context_actions"]);
+    assert.equal(stringField(after?.[0], "type"), "section");
+  });
+
+  it("keeps a long reply in sections Slack accepts", async () => {
+    const { client, calls } = surfaceClient();
+    const block = { display: "plan" as const, feedback: true };
+    const launch = context(block);
+    await beginSlackAgentRun(client, runTarget(block));
+    const reply = createSlackReplyExecutor({ client });
+    const paragraphs = Array.from({ length: 80 }, (_, index) => {
+      return `Parágrafo ${String(index)} com o plano do portal de revendedores.`;
+    });
+    await reply({
+      agentExecutionId: "exec-1",
+      toolType: "slack.reply",
+      args: { content: paragraphs.join("\n") },
+      outputContext: launch.outputContext,
+      triggerContext: launch.triggerContext,
+    });
+    await runTool(
+      client,
+      "slack.agent.finish",
+      { session: "suspended", choices: [{ label: "Confirmar" }] },
+      launch,
+    );
+    const sections = (lastCall(calls, "update")?.input.blocks ?? []).filter((candidate) => {
+      return stringField(candidate, "type") === "section";
+    });
+    assert.ok(sections.length > 1, "a reply past 3000 characters continues in another section");
+    for (const section of sections) {
+      const text = stringField(section["text"], "text") ?? "";
+      assert.ok(text.length <= 2_900, "every section stays under Slack's limit");
+    }
+    const joined = sections.map((section) => stringField(section["text"], "text") ?? "").join("\n");
+    assert.equal(joined, paragraphs.join("\n"));
+  });
+
+  it("posts its own message when the run never replied", async () => {
+    const { client, calls } = surfaceClient();
+    const block = { display: "plan" as const, feedback: true };
+    const launch = context(block);
+    await beginSlackAgentRun(client, runTarget(block));
+    await runTool(
+      client,
+      "slack.agent.finish",
+      { session: "suspended", choices: [{ label: "Confirmar", value: "confirmar" }] },
+      launch,
+    );
+    assert.equal(lastCall(calls, "update"), undefined);
+    const posted = lastCall(calls, "message");
+    assert.deepEqual(blockTypes(posted?.input.blocks), ["actions", "context_actions"]);
+    assert.deepEqual(choiceActionIds(posted), ["paseo_choice_0"]);
+  });
+
+  it("posts its own message when Slack refuses to edit the reply", async () => {
+    const { client, calls } = surfaceClient({ updateError: "cant_update_message" });
+    const block = { display: "plan" as const, feedback: true };
+    const launch = context(block);
+    await beginSlackAgentRun(client, runTarget(block));
+    const reply = createSlackReplyExecutor({ client });
+    await reply({
+      agentExecutionId: "exec-1",
+      toolType: "slack.reply",
+      args: { content: "O portal fica em afiliados.goldavirada.com.br." },
+      outputContext: launch.outputContext,
+      triggerContext: launch.triggerContext,
+    });
+    await runTool(
+      client,
+      "slack.agent.finish",
+      { session: "suspended", choices: [{ label: "Confirmar", value: "confirmar" }] },
+      launch,
+    );
+    assert.deepEqual(choiceActionIds(lastCall(calls, "message")), ["paseo_choice_0"]);
+  });
+
   it("mirrors a todo and an assistant delta, and leaves an explicit stage alone", async () => {
     const { client, calls } = surfaceClient();
     bindSlackAgentClient(client);
@@ -650,7 +783,7 @@ function lastCall(
 }
 
 interface RecordedCall {
-  method: "status" | "rename" | "start" | "append" | "stop" | "prompts" | "message";
+  method: "status" | "rename" | "start" | "append" | "stop" | "prompts" | "message" | "update";
   input: {
     status?: string;
     title?: string;
@@ -659,6 +792,9 @@ interface RecordedCall {
     taskDisplayMode?: string;
     recipientUserId?: string;
     recipientTeamId?: string;
+    messageTs?: string;
+    content?: string;
+    text?: string;
     chunks?: Array<{ type: string; title?: string; status?: string; id?: string; text?: string }>;
   };
 }
@@ -667,6 +803,26 @@ function feedbackActionIds(call: RecordedCall | undefined): string[] {
   return feedbackFields(call, "action_id");
 }
 
+function blockTypes(blocks: readonly Record<string, unknown>[] | undefined): string[] {
+  return (blocks ?? []).map((block) => stringField(block, "type") ?? "");
+}
+
+/** The buttons of one message, found by the block the Hub gives the choices. */
+function choiceElements(call: RecordedCall | undefined): Array<Record<string, unknown>> {
+  const block = (call?.input.blocks ?? []).find((candidate) => {
+    return stringField(candidate, "block_id") === "paseo_choices";
+  });
+  const elements = isRecord(block) ? block["elements"] : undefined;
+  return isList(elements) ? elements.filter(isRecord) : [];
+}
+
+function choiceActionIds(call: RecordedCall | undefined): string[] {
+  return choiceElements(call).map((element) => stringField(element, "action_id") ?? "");
+}
+
+function choiceValues(call: RecordedCall | undefined): string[] {
+  return choiceElements(call).map((element) => stringField(element, "value") ?? "");
+}
 function feedbackValues(call: RecordedCall | undefined): string[] {
   return feedbackFields(call, "value");
 }
@@ -702,6 +858,7 @@ function surfaceClient(
     statusError?: string;
     startError?: string;
     renameError?: string;
+    updateError?: string;
   } = {},
 ): { client: SlackBotClient; calls: RecordedCall[] } {
   const calls: RecordedCall[] = [];
@@ -715,7 +872,12 @@ function surfaceClient(
   const client: SlackBotClient = {
     sendMessage: (input) => {
       calls.push({ method: "message", input });
-      return Promise.resolve();
+      // The reply executor keeps the timestamp to update that message later.
+      return Promise.resolve({ ok: true, ts: "1.500" });
+    },
+    updateMessage: (input) => {
+      calls.push({ method: "update", input });
+      return Promise.resolve(ok(options.updateError));
     },
     addReaction: () => Promise.resolve(),
     removeReaction: () => Promise.resolve(),
