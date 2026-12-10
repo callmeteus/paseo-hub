@@ -68,13 +68,72 @@ const HttpsUrlSchema = z.string().refine((value) => {
   }
 }, "Source URL must use https.");
 
+/**
+ * Words a caller may use for each stage status, mapped to the four statuses Slack knows.
+ *
+ * The follow script and the model send `pending`, `in_progress` and `complete`, but a
+ * synonym is accepted instead of refused. Only `error` and `failed` draw the warning icon.
+ */
+const STAGE_STATUS_ALIASES: Readonly<Record<string, SlackStreamTaskStatus>> = {
+  pending: "pending",
+  queued: "pending",
+  waiting: "pending",
+  todo: "pending",
+  "na fila": "pending",
+  pendente: "pending",
+  in_progress: "in_progress",
+  "in-progress": "in_progress",
+  inprogress: "in_progress",
+  running: "in_progress",
+  started: "in_progress",
+  active: "in_progress",
+  working: "in_progress",
+  compilando: "in_progress",
+  enviando: "in_progress",
+  preparando: "in_progress",
+  complete: "complete",
+  completed: "complete",
+  done: "complete",
+  success: "complete",
+  succeeded: "complete",
+  concluido: "complete",
+  concluído: "complete",
+  error: "error",
+  failed: "error",
+  failure: "error",
+};
+
+/**
+ * Reads the status of a stage call.
+ *
+ * A value outside the table is never an error: a warning icon claims a failure, and an
+ * unknown word is not evidence of one. It becomes `pending` and is logged, so a caller that
+ * drifts from the contract is found in the log instead of on a customer's card.
+ *
+ * @param value - Status the caller sent
+ * @returns The Slack task status
+ */
+export function normalizeStageStatus(value: unknown): SlackStreamTaskStatus {
+  const key = typeof value === "string" ? value.trim().toLowerCase() : "";
+  const known = STAGE_STATUS_ALIASES[key];
+  if (known !== undefined) return known;
+  logger.warn(
+    {
+      operation: "slack.agent.stage.status",
+      status: typeof value === "string" ? value : typeof value,
+    },
+    "Unknown stage status, drawn as pending",
+  );
+  return "pending";
+}
+
 const TaskIdSchema = z.string().min(1);
 const TaskTitleSchema = z.string().min(1);
 const StageArgsSchema = z
   .object({
     id: TaskIdSchema,
     title: TaskTitleSchema,
-    status: z.enum(["pending", "in_progress", "complete"]),
+    status: z.unknown().transform(normalizeStageStatus),
     details: z.string().optional(),
     output: z.string().optional(),
     plan_title: z.string().min(1).optional(),
@@ -219,6 +278,13 @@ interface ExecutionStream {
   planTitle: string | undefined;
   ts: string | undefined;
   openedAt: number | undefined;
+  /**
+   * Closes this card before Slack's ten-minute limit even when no run is in flight.
+   *
+   * The thread heartbeat stops with the run, but the deploy follow keeps writing rows for
+   * much longer, so the card needs its own clock.
+   */
+  rotateTimer: ReturnType<typeof setTimeout> | undefined;
   tasks: Map<string, TaskState>;
   /** Task ids the model set with slack.agent.stage. The mirror does not overwrite them. */
   explicitTaskIds: Set<string>;
@@ -1735,6 +1801,7 @@ async function stopWithAssistantText(
   text: string | undefined,
 ): Promise<void> {
   const chunks: SlackStreamChunk[] = [
+    ...handedOverRows(stream, target.locale),
     ...(owed === undefined ? [] : [{ type: "markdown_text" as const, text: owed }]),
     ...(text === undefined ? [] : [{ type: "markdown_text" as const, text }]),
   ];
@@ -1791,6 +1858,7 @@ async function deliver(
     if (started.ts === undefined) throw new Error("Slack API stream timestamp missing");
     stream.ts = started.ts;
     stream.openedAt = clock();
+    armRotation(api, book, target, stream);
     return;
   }
   refuseOrThrow(
@@ -1802,6 +1870,40 @@ async function deliver(
       chunks,
     }),
   );
+}
+
+/**
+ * Schedules the close of a card a little before Slack ends it.
+ *
+ * With a run in flight the card closes as `processing` and the next output opens the
+ * following one. With no run (the follow script writing after the Kevin turn ended) the card
+ * closes as `active`, so the session is not left showing a working indicator nobody renews.
+ *
+ * @param api - Agent surface calls of the workspace bot
+ * @param book - The thread book
+ * @param target - Channel and thread of the run
+ * @param stream - The card that just opened
+ * @returns Nothing
+ */
+function armRotation(
+  api: SlackAgentApi,
+  book: ThreadBook,
+  target: SlackAgentRunTarget,
+  stream: ExecutionStream,
+): void {
+  if (stream.rotateTimer !== undefined) clearTimeout(stream.rotateTimer);
+  const openedTs = stream.ts;
+  const timer = setTimeout(() => {
+    stream.rotateTimer = undefined;
+    if (stream.ts === undefined || stream.ts !== openedTs) return;
+    const session = book.heartbeat === undefined ? "active" : "processing";
+    closeStream(api, target, stream, session).catch((error: unknown) => {
+      reportSlackFailure(error, "slack.agent.stream.rotate", target);
+    });
+  }, STREAM_ROTATE_AFTER_MS);
+  // The timer must never be the only reason the process stays alive.
+  timer.unref();
+  stream.rotateTimer = timer;
 }
 
 /**
@@ -1932,12 +2034,17 @@ async function closeStream(
   const blocks = session === "processing" ? undefined : slackFeedbackBlocks();
   // A rotation keeps the buffered text for the next stream. Only the final close sends it.
   const owed = session === "processing" ? undefined : takeFinalAssistantText(stream);
+  const handedOver = handedOverRows(stream, target.locale);
+  const closing: SlackStreamChunk[] = [
+    ...handedOver,
+    ...(owed === undefined ? [] : [{ type: "markdown_text" as const, text: owed }]),
+  ];
   const stopped = await api.stopAgentStream({
     organizationId: target.organizationId,
     teamId: target.teamId,
     channelId: target.channelId,
     streamTs: stream.ts,
-    ...(owed === undefined ? {} : { chunks: [{ type: "markdown_text" as const, text: owed }] }),
+    ...(closing.length === 0 ? {} : { chunks: closing }),
     sessionStatus: session,
     ...(blocks === undefined ? {} : { blocks }),
   });
@@ -1948,6 +2055,29 @@ async function closeStream(
     throw new SlackAgentSurfaceError("The person stopped this Slack session.");
   }
   refuseOrThrow(stopped);
+}
+
+/**
+ * Rows a closing card hands over to the next one, drawn as done on the card that ends.
+ *
+ * Slack turns every row still `pending` or `in_progress` into `error` when a stream stops,
+ * so a step that was only waiting or running would end as a warning. The row is closed on
+ * this card with a note, and the stream state keeps its real status, so the next card opens
+ * with the spinner or the queued row it should have. A row that already failed keeps its
+ * error and is not touched.
+ *
+ * @param stream - The card that is closing
+ * @param locale - Locale of the run, for the note
+ * @returns Chunks that close the open rows of this card
+ */
+function handedOverRows(stream: ExecutionStream, locale: string | undefined): SlackStreamChunk[] {
+  const note =
+    locale?.toLowerCase().startsWith("en") === true
+      ? "Continues on the next card"
+      : "Continua no próximo card";
+  return [...stream.tasks.values()]
+    .filter((task) => task.status === "pending" || task.status === "in_progress")
+    .map((task) => Object.assign(taskChunk(task), { status: "complete" as const, details: note }));
 }
 
 async function markInProgressFailed(
@@ -2099,6 +2229,7 @@ function executionStream(executionId: string, target: SlackAgentRunTarget): Exec
       target.block.display === "plan" ? (target.block.plan_title ?? carried?.planTitle) : undefined,
     ts: undefined,
     openedAt: undefined,
+    rotateTimer: undefined,
     tasks: carriedTasks(carried),
     explicitTaskIds: new Set(carried?.explicitTaskIds),
     modelStaged: false,
