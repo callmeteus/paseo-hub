@@ -115,6 +115,132 @@ describe("Slack agent surface", () => {
     assert.equal(statuses.at(-1)?.input.title, undefined);
   });
 
+  it("draws the deploy #1018 rows as spinner, queued and done, never as a warning", async () => {
+    const { client, calls } = surfaceClient();
+    const target = runTarget({
+      display: "plan",
+      session_title: "Deploy #1018",
+    });
+    assert.equal(await beginSlackAgentRun(client, target), "agent");
+    const stage = (id: string, title: string, status: string) =>
+      runTool(client, "slack.agent.stage", { id, title, status });
+    await stage("prepare", "Preparando o deploy #1018", "in_progress");
+    await stage("BAR", "Compilando o backend BAR", "running");
+    await stage("BPX", "Compilando o backend BPX", "compilando");
+    await stage("GDV", "Backend GDV: na fila", "queued");
+    await stage("KWA", "Backend KWA: na fila", "pending");
+    await stage("PDM", "Backend PDM: na fila", "status-que-ninguem-conhece");
+    await stage("prepare", "Preparando o deploy #1018", "complete");
+    const rows = calls
+      .flatMap((call) => call.input.chunks ?? [])
+      .filter((chunk) => chunk.type === "task_update");
+    assert.deepEqual(
+      rows.map((chunk) => [chunk.id, chunk.status]),
+      [
+        ["prepare", "in_progress"],
+        ["BAR", "in_progress"],
+        ["BPX", "in_progress"],
+        ["GDV", "pending"],
+        ["KWA", "pending"],
+        ["PDM", "pending"],
+        ["prepare", "complete"],
+      ],
+    );
+    assert.equal(
+      rows.some((chunk) => chunk.status === "error"),
+      false,
+    );
+  });
+
+  it("only failed or error draws the warning on a stage", async () => {
+    const { client, calls } = surfaceClient();
+    assert.equal(await beginSlackAgentRun(client, runTarget({ display: "plan" })), "agent");
+    await runTool(client, "slack.agent.stage", {
+      id: "a",
+      title: "Backend A",
+      status: "failed",
+    });
+    await runTool(client, "slack.agent.stage", {
+      id: "b",
+      title: "Backend B",
+      status: "error",
+    });
+    const rows = calls
+      .flatMap((call) => call.input.chunks ?? [])
+      .filter((chunk) => chunk.type === "task_update");
+    assert.deepEqual(
+      rows.map((chunk) => chunk.status),
+      ["error", "error"],
+    );
+  });
+
+  it("closes a card handing the open rows over as done, and the next card reopens them live", async () => {
+    let now = 1_000_000;
+    setSlackAgentClockForTests(() => now);
+    const { client, calls } = surfaceClient();
+    assert.equal(await beginSlackAgentRun(client, runTarget({ display: "plan" })), "agent");
+    await runTool(client, "slack.agent.stage", {
+      id: "BAR",
+      title: "Compilando o backend BAR",
+      status: "in_progress",
+    });
+    await runTool(client, "slack.agent.stage", {
+      id: "GDV",
+      title: "Backend GDV: na fila",
+      status: "pending",
+    });
+    now += 9 * MINUTE;
+    await runTool(client, "slack.agent.stage", {
+      id: "BAR",
+      title: "Compilando o backend BAR",
+      status: "in_progress",
+    });
+    const stop = calls.find((call) => call.method === "stop");
+    const handed = (stop?.input.chunks ?? []).map((chunk) => [chunk.id, chunk.status]);
+    assert.deepEqual(handed, [
+      ["BAR", "complete"],
+      ["GDV", "complete"],
+    ]);
+    const reopened = calls.filter((call) => call.method === "start")[1];
+    assert.deepEqual(
+      (reopened?.input.chunks ?? []).map((chunk) => [chunk.id, chunk.status]),
+      [
+        ["GDV", "pending"],
+        ["BAR", "in_progress"],
+      ],
+    );
+  });
+
+  it("closes the card by its own clock when no run is in flight", async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, calls } = surfaceClient();
+      assert.equal(await beginSlackAgentRun(client, runTarget({ display: "plan" })), "agent");
+      await runTool(client, "slack.agent.stage", {
+        id: "BAR",
+        title: "Compilando o backend BAR",
+        status: "in_progress",
+      });
+      await finishSlackAgentRun(client, runTarget({ display: "plan" }), "success");
+      const before = calls.filter((call) => call.method === "stop").length;
+      await runTool(client, "slack.agent.stage", {
+        id: "GDV",
+        title: "Backend GDV: na fila",
+        status: "pending",
+      });
+      await vi.advanceTimersByTimeAsync(8 * MINUTE + 1);
+      const stops = calls.filter((call) => call.method === "stop");
+      assert.equal(stops.length, before + 1);
+      assert.equal(stops.at(-1)?.input.sessionStatus, "active");
+      assert.equal(
+        (stops.at(-1)?.input.chunks ?? []).some((chunk) => chunk.status === "error"),
+        false,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("turns the status on and keeps the plan when a click resumes the run", async () => {
     let now = 1_000_000;
     setSlackAgentClockForTests(() => now);
@@ -1138,7 +1264,9 @@ describe("Slack agent surface", () => {
       [],
     );
     assert.deepEqual(
-      lastCall(calls, "stop")?.input.chunks?.map((chunk) => chunk.text),
+      lastCall(calls, "stop")
+        ?.input.chunks?.filter((chunk) => chunk.type === "markdown_text")
+        .map((chunk) => chunk.text),
       ["Pronto."],
     );
 
@@ -1176,13 +1304,16 @@ describe("Slack agent surface", () => {
     assert.deepEqual(
       rotated.calls
         .filter((call) => call.method === "stop" && call.input.sessionStatus === "processing")
-        .flatMap((call) => call.input.chunks ?? []),
+        .flatMap((call) => call.input.chunks ?? [])
+        .filter((chunk) => chunk.type === "markdown_text"),
       [],
     );
     await finishSlackAgentRun(rotated.client, runTarget(block), "success");
     const closed = lastCall(rotated.calls, "stop");
     assert.deepEqual(
-      closed?.input.chunks?.map((chunk) => chunk.text),
+      closed?.input.chunks
+        ?.filter((chunk) => chunk.type === "markdown_text")
+        .map((chunk) => chunk.text),
       ["Pronto."],
     );
   });
