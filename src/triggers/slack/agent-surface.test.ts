@@ -241,6 +241,126 @@ describe("Slack agent surface", () => {
     }
   });
 
+  it("deploy #1019: the card opened after 10 minutes is never empty", async () => {
+    let now = 1_000_000;
+    setSlackAgentClockForTests(() => now);
+    const { client, calls } = surfaceClient();
+    assert.equal(
+      await beginSlackAgentRun(
+        client,
+        runTarget({ display: "plan", session_title: "Deploy #1019" }),
+      ),
+      "agent",
+    );
+    await runTool(client, "slack.agent.stage", {
+      id: "plan",
+      title: "Montando o plano",
+      status: "complete",
+      plan_title: "Deploy #1019",
+    });
+    now += 10 * MINUTE;
+    // Only text arrives: the old card closed with the plan done, nothing else is open.
+    await runTool(client, "slack.agent.say", { text: "Ainda compilando." });
+    const reopened = calls.filter((call) => call.method === "start")[1];
+    const rows = (reopened?.input.chunks ?? []).filter((chunk) => chunk.type === "task_update");
+    assert.deepEqual(
+      rows.map((chunk) => [chunk.id, chunk.status, chunk.title]),
+      [["hub-working", "in_progress", "Trabalhando… · 10 min"]],
+    );
+  });
+
+  it("redraws the rows that go on, with their real status, on the rotated card", async () => {
+    let now = 1_000_000;
+    setSlackAgentClockForTests(() => now);
+    const { client, calls } = surfaceClient();
+    assert.equal(await beginSlackAgentRun(client, runTarget({ display: "plan" })), "agent");
+    const stage = (id: string, title: string, status: string) =>
+      runTool(client, "slack.agent.stage", { id, title, status });
+    await stage("plan", "Montando o plano", "complete");
+    await stage("BAR", "Compilando BAR", "in_progress");
+    await stage("GDV", "GDV na fila", "pending");
+    now += 9 * MINUTE;
+    await runTool(client, "slack.agent.say", { text: "Ainda aqui." });
+    const reopened = calls.filter((call) => call.method === "start")[1];
+    assert.deepEqual(
+      (reopened?.input.chunks ?? [])
+        .filter((chunk) => chunk.type === "task_update")
+        .map((chunk) => [chunk.id, chunk.status]),
+      [
+        ["BAR", "in_progress"],
+        ["GDV", "pending"],
+      ],
+    );
+  });
+
+  it("does not open a card when nothing is open and nothing arrives to show", async () => {
+    let now = 1_000_000;
+    setSlackAgentClockForTests(() => now);
+    const { client, calls } = surfaceClient();
+    assert.equal(await beginSlackAgentRun(client, runTarget({ display: "plan" })), "agent");
+    await runTool(client, "slack.agent.stage", {
+      id: "plan",
+      title: "Montando o plano",
+      status: "complete",
+    });
+    now += 10 * MINUTE;
+    await runTool(client, "slack.agent.say", { text: "   " });
+    assert.equal(calls.filter((call) => call.method === "start").length, 1);
+  });
+
+  it("moves the open rows to a new card when Slack already ended the old one", async () => {
+    let ended = false;
+    const { client, calls } = surfaceClient({
+      appendError: () => (ended ? "message_not_in_streaming_state" : undefined),
+    });
+    assert.equal(await beginSlackAgentRun(client, runTarget({ display: "plan" })), "agent");
+    await runTool(client, "slack.agent.stage", {
+      id: "BAR",
+      title: "Compilando BAR",
+      status: "in_progress",
+    });
+    ended = true;
+    await runTool(client, "slack.agent.stage", {
+      id: "GDV",
+      title: "GDV na fila",
+      status: "pending",
+    });
+    const reopened = calls.filter((call) => call.method === "start")[1];
+    assert.deepEqual(
+      (reopened?.input.chunks ?? [])
+        .filter((chunk) => chunk.type === "task_update")
+        .map((chunk) => [chunk.id, chunk.status]),
+      [
+        ["BAR", "in_progress"],
+        ["GDV", "pending"],
+      ],
+    );
+  });
+
+  it("rotates a card with a step still running by its own clock and redraws it at once", async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, calls } = surfaceClient();
+      assert.equal(await beginSlackAgentRun(client, runTarget({ display: "plan" })), "agent");
+      await runTool(client, "slack.agent.stage", {
+        id: "BAR",
+        title: "Compilando BAR",
+        status: "in_progress",
+      });
+      await vi.advanceTimersByTimeAsync(8 * MINUTE + 1);
+      const starts = calls.filter((call) => call.method === "start");
+      assert.equal(starts.length, 2);
+      assert.deepEqual(
+        (starts[1]?.input.chunks ?? [])
+          .filter((chunk) => chunk.type === "task_update")
+          .map((chunk) => [chunk.id, chunk.status]),
+        [["BAR", "in_progress"]],
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("turns the status on and keeps the plan when a click resumes the run", async () => {
     let now = 1_000_000;
     setSlackAgentClockForTests(() => now);
@@ -1527,6 +1647,8 @@ function surfaceClient(
     startError?: string;
     renameError?: string;
     updateError?: string;
+    /** Error every append answers with, as when Slack already ended the card. */
+    appendError?: () => string | undefined;
   } = {},
 ): { client: SlackBotClient; calls: RecordedCall[] } {
   const calls: RecordedCall[] = [];
@@ -1569,7 +1691,8 @@ function surfaceClient(
     },
     appendAgentStream: (input) => {
       calls.push({ method: "append", input });
-      return Promise.resolve({ ok: true });
+      const error = options.appendError?.();
+      return Promise.resolve(error === undefined ? { ok: true } : { ok: false, error });
     },
     stopAgentStream: (input) => {
       calls.push({ method: "stop", input });
