@@ -15,6 +15,7 @@ import {
 } from "./db/runtime/index.js";
 import type { Locks } from "./db/runtime/locks/index.js";
 import { logger } from "./logger.js";
+import { retryTransientStartupFailures } from "./startup-retry.js";
 import { reportFailure } from "./failures/index.js";
 import { installProcessFailureHandlers } from "./failures/process.js";
 import { createFetchServer } from "./http/node-server.js";
@@ -188,6 +189,28 @@ async function createProductionRuntime(): Promise<ApplicationRuntime> {
         provider,
       });
     }
+    // A provider that timed out at boot (Telegram getMe ETIMEDOUT, a 5xx) is retried in the
+    // background. A rejected credential is not: it was reported above and stays down.
+    const applicationRetry = retryTransientStartupFailures({
+      failures: activationFailures,
+      key: ({ provider }) => provider,
+      context: ({ provider }) => ({
+        operation: "provider_application.activate_at_startup",
+        component: "provider_applications",
+        provider,
+      }),
+      retry: (failed) =>
+        activateProviderApplicationsAtStartup({
+          store: providerStore,
+          environment: providerEnvironment,
+          runtime: providerRuntime,
+          verifier: providerVerifier,
+          inventory: providerInventory,
+          callbackOrigin: identity.appUrl,
+          only: failed.map(({ provider }) => provider),
+        }),
+    });
+    resources.own(() => Promise.resolve(applicationRetry.stop()));
     // Connections declared in the environment are re-applied on every boot. A malformed
     // declaration is reported and skipped: a config typo must not keep the instance down.
     const configuredConnections = await readConfiguredConnections(process.env).catch(
@@ -211,6 +234,31 @@ async function createProductionRuntime(): Promise<ApplicationRuntime> {
         provider,
       });
     }
+    const connectionRetry = retryTransientStartupFailures({
+      failures: connectionFailures,
+      key: ({ provider, organization, resource }) => `${provider}/${organization}/${resource}`,
+      context: ({ provider, organization }) => ({
+        operation: "provider_connection.activate_at_startup",
+        component: "provider_connections",
+        provider,
+        organizationSlug: organization,
+      }),
+      // Activation is an idempotent upsert, so the declarations of the failed connections are
+      // simply applied again; a chat that already succeeded is refreshed, not duplicated.
+      retry: (failed) =>
+        activateProviderConnectionsAtStartup({
+          database: runtime,
+          connections: configuredConnections.filter((connection) =>
+            failed.some(
+              (failure) =>
+                failure.provider === connection.provider &&
+                failure.organization === connection.organization,
+            ),
+          ),
+          applications: providerEnvironment,
+        }),
+    });
+    resources.own(() => Promise.resolve(connectionRetry.stop()));
     // The automation git sync declaration is applied after the connections, because it resolves
     // the GitHub connection by slug and a connection created earlier in this boot is the one it
     // must point at.

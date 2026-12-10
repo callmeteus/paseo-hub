@@ -194,7 +194,13 @@ async function activateSlackConnection(
     ...(options.slackApiBaseUrl === undefined ? {} : { apiBaseUrl: options.slackApiBaseUrl }),
   });
   if (!grant.ok) {
-    return fail(new Error(`Slack rejected the declared bot token (${grant.reason})`));
+    const error = new Error(`Slack rejected the declared bot token (${grant.reason})`);
+    // "unavailable" is an outage on Slack's side or the network, which a retry can outlive.
+    return fail(
+      grant.reason === "unavailable"
+        ? Object.assign(error, { reason: "upstreamUnavailable" })
+        : error,
+    );
   }
   if (!hasRequiredSlackScopes(grant.scopes)) {
     return fail(new Error("the declared Slack bot token is missing a required scope"));

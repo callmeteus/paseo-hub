@@ -4,6 +4,8 @@ import type { AccountAccessValue } from "../auth/organization-access.js";
 import type { DatabaseRuntime } from "../db/runtime/index.js";
 import type { Locks } from "../db/runtime/locks/index.js";
 import { createProviderApplicationStore } from "./internal/store.js";
+import { createProviderApplicationVerifier } from "./internal/verifier.js";
+import { isTransientStartupError, retryTransientStartupFailures } from "../startup-retry.js";
 import {
   ProviderApplicationError,
   activateProviderApplicationsAtStartup,
@@ -1009,3 +1011,180 @@ function linearBinding() {
     scopes: ["read", "comments:create"],
   };
 }
+
+describe("provider activation at startup retries transient failures", () => {
+  const telegramEnvironment = {
+    telegram: { provider: "telegram", botToken: "123:abc" },
+  } satisfies Partial<Record<Provider, ProviderApplicationConfiguration>>;
+
+  const timeout = () =>
+    // What Node fetch throws for a connect timeout: the socket code sits under `cause`.
+    new TypeError("fetch failed", { cause: Object.assign(new Error("t"), { code: "ETIMEDOUT" }) });
+  const telegramOk = () =>
+    new Response(JSON.stringify({ ok: true, result: { id: 7, username: "kevin_bot" } }));
+  const retryFailure = { provider: "telegram", error: timeout() };
+  const retryContext = () => ({
+    operation: "provider_application.activate_at_startup",
+    component: "provider_applications",
+    provider: "telegram" as const,
+  });
+
+  /** Runs the boot activation and the background retry the way `src/index.ts` composes them. */
+  function boot(fetchStub: typeof fetch) {
+    const fixture = createFixture();
+    const sleeps: number[] = [];
+    const options = {
+      store: fixture.store,
+      environment: telegramEnvironment,
+      runtime: fixture.runtime,
+      verifier: createProviderApplicationVerifier({ fetch: fetchStub }),
+      inventory: connectedInventory("42"),
+      callbackOrigin: "https://hub.test",
+    };
+    return {
+      fixture,
+      sleeps,
+      async start() {
+        const failures = await activateProviderApplicationsAtStartup(options);
+        const handle = retryTransientStartupFailures({
+          failures,
+          key: ({ provider }) => provider,
+          context: ({ provider }) => ({ ...retryContext(), provider }),
+          retry: (failed) =>
+            activateProviderApplicationsAtStartup({
+              ...options,
+              only: failed.map(({ provider }) => provider),
+            }),
+          sleep: (ms) => {
+            sleeps.push(ms);
+            return Promise.resolve();
+          },
+        });
+        return { failures, handle };
+      },
+    };
+  }
+
+  it("activates Telegram on its own after a getMe timeout, without a restart", async () => {
+    let calls = 0;
+    const booted = boot((() => {
+      calls += 1;
+      return calls <= 2 ? Promise.reject(timeout()) : Promise.resolve(telegramOk());
+    }) as typeof fetch);
+
+    const { failures, handle } = await booted.start();
+    assert.equal(failures.length, 1, "the first attempt fails and the Hub keeps booting");
+    assert.equal(booted.fixture.runtime.active("telegram"), undefined);
+
+    await handle.done;
+    assert.equal(calls, 3, "two timeouts, then the attempt that works");
+    assert.deepEqual(booted.sleeps, [5_000, 15_000], "5 s then 15 s backoff");
+    assert.notEqual(booted.fixture.runtime.active("telegram"), undefined);
+  });
+
+  it("retries a 5xx answer from Telegram", async () => {
+    let calls = 0;
+    const booted = boot((() => {
+      calls += 1;
+      return Promise.resolve(
+        calls === 1 ? new Response("bad gateway", { status: 502 }) : telegramOk(),
+      );
+    }) as typeof fetch);
+    const { handle } = await booted.start();
+    await handle.done;
+    assert.equal(calls, 2);
+    assert.notEqual(booted.fixture.runtime.active("telegram"), undefined);
+  });
+
+  it("does not retry a rejected credential and the process keeps running", async () => {
+    let calls = 0;
+    const booted = boot((() => {
+      calls += 1;
+      return Promise.resolve(
+        new Response(JSON.stringify({ ok: false, description: "Unauthorized" }), { status: 401 }),
+      );
+    }) as typeof fetch);
+    const { failures, handle } = await booted.start();
+    await handle.done;
+    assert.equal(failures.length, 1);
+    assert.equal(calls, 1, "a 401 is reported once and never retried");
+    assert.deepEqual(booted.sleeps, []);
+    assert.equal(booted.fixture.runtime.active("telegram"), undefined);
+  });
+
+  it("classifies transport errors, outages and credential errors", () => {
+    const withCode = (code: string) => Object.assign(new Error("x"), { code });
+    const withStatus = (status: number) => Object.assign(new Error("x"), { status });
+    assert.equal(isTransientStartupError(withCode("ETIMEDOUT")), true);
+    assert.equal(isTransientStartupError(withCode("ECONNRESET")), true);
+    assert.equal(isTransientStartupError(new AggregateError([withCode("ETIMEDOUT")])), true);
+    assert.equal(isTransientStartupError(withStatus(503)), true);
+    assert.equal(isTransientStartupError(withStatus(429)), true);
+    assert.equal(isTransientStartupError(withStatus(401)), false);
+    assert.equal(isTransientStartupError(withStatus(403)), false);
+    assert.equal(
+      isTransientStartupError(Object.assign(new Error("x"), { reason: "credentialsRejected" })),
+      false,
+    );
+    assert.equal(isTransientStartupError(new Error("plain")), false);
+  });
+
+  it("backs off 5, 15, 30, 60 seconds and then every 5 minutes until it succeeds", async () => {
+    const sleeps: number[] = [];
+    let attempts = 0;
+    const handle = retryTransientStartupFailures({
+      failures: [retryFailure],
+      key: (item) => item.provider,
+      context: retryContext,
+      retry: () => {
+        attempts += 1;
+        return Promise.resolve(attempts < 7 ? [retryFailure] : []);
+      },
+      sleep: (ms) => {
+        sleeps.push(ms);
+        return Promise.resolve();
+      },
+    });
+    await handle.done;
+    assert.deepEqual(sleeps, [5_000, 15_000, 30_000, 60_000, 300_000, 300_000, 300_000]);
+  });
+
+  it("stops retrying when the Hub shuts down", async () => {
+    let release: (() => void) | undefined;
+    let attempts = 0;
+    const handle = retryTransientStartupFailures({
+      failures: [retryFailure],
+      key: (item) => item.provider,
+      context: retryContext,
+      retry: () => {
+        attempts += 1;
+        return Promise.resolve([retryFailure]);
+      },
+      sleep: () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    });
+    handle.stop();
+    release?.();
+    await handle.done;
+    assert.equal(attempts, 0);
+  });
+
+  it("wakes a real pending wait on shutdown instead of sleeping out the delay", async () => {
+    let attempts = 0;
+    const handle = retryTransientStartupFailures({
+      failures: [retryFailure],
+      key: (item) => item.provider,
+      context: retryContext,
+      retry: () => {
+        attempts += 1;
+        return Promise.resolve([retryFailure]);
+      },
+      delaysMs: [60_000],
+    });
+    handle.stop();
+    await handle.done;
+    assert.equal(attempts, 0);
+  });
+});

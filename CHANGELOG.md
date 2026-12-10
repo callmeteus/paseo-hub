@@ -11,6 +11,7 @@
 
 ### Changed
 
+- A provider that fails to activate at startup with a transient error (`ETIMEDOUT`, `ECONNRESET`, DNS, 429 or 5xx) is retried in the background with backoff (5 s, 15 s, 30 s, 60 s, then every 5 minutes) until it connects, with no restart. This covers provider applications (for example Telegram `getMe`) and the connections declared in the environment. Every attempt and the recovery are logged; the Hub keeps serving meanwhile. A rejected credential (401, 403) is logged once and not retried.
 - Unhandled provider event receipts expire automatically after seven days on every instance. Receipts routed to a trigger or still referenced by a run or attachment remain available.
 - `slack_finish` with choices puts the buttons under the message the same run already posted with `reply`, instead of sending a second message that carries only the buttons. A run that streamed a card keeps the buttons on the card, and a run that never replied still posts its own message.
 
