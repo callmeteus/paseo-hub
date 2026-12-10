@@ -1970,6 +1970,22 @@ describe("daemon enrollment and execution", () => {
     },
   );
 
+  it("hands the daemon's own error to the failure hook when a failed turn ends the session (SUP-0053)", async () => {
+    // The model's compaction summary hit the output limit, the turn failed, and the daemon then
+    // reported the agent as closed. The run ended with no reply, and the thread must be told why.
+    const compaction = "Compaction summary reached the output token limit";
+    await hub.connectDaemon();
+    const result = await hub.dispatch();
+
+    await hub.failCurrentTurn(result.agentId, compaction);
+    const execution = await hub.agentTerminates(result.execution.id, result.agentId, "closed");
+
+    assert.deepEqual(execution.result, { status: "failed", reason: "agent_interrupted" });
+    assert.deepEqual(hub.failureReports(), [
+      { reason: "agent_interrupted", executionId: result.execution.id, detail: compaction },
+    ]);
+  });
+
   it("archives an auto-archive run after agent interruption", async () => {
     await hub.connectDaemon();
     const result = await hub.dispatch({ autoArchive: true });

@@ -29,6 +29,10 @@ export interface MessageCatalog {
   "failure.idle": (params: MessageParams) => string;
   "failure.machine": (params: MessageParams) => string;
   "failure.unknown": (params: MessageParams) => string;
+  /** The agent session ended on its own, with no answer posted. */
+  "failure.interrupted": (params: MessageParams) => string;
+  /** The run closed as failed and never posted an answer to the thread. */
+  "failure.noAnswer": (params: MessageParams) => string;
   "failure.details.show": (params: MessageParams) => string;
   "failure.details.hide": (params: MessageParams) => string;
   "failure.mcpUnreachable": (params: MessageParams) => string;
@@ -156,6 +160,10 @@ export const en: MessageCatalog = {
   "failure.machine": () => "I could not start because the machine that runs me is offline.",
   "failure.unknown": () =>
     "I hit a problem and stopped before finishing. Reply in this thread and I'll try again.",
+  "failure.interrupted": () =>
+    "My session ended before I could answer. Mention me again in this thread and I'll start over.",
+  "failure.noAnswer": () =>
+    "I could not finish this one and have no answer to give. Mention me again in this thread to try again.",
   "failure.details.show": () => "Technical details",
   "failure.details.hide": () => "Hide details",
   "failure.mcpUnreachable": (params) =>
@@ -278,6 +286,10 @@ export const ptBR: MessageCatalog = {
     "Não consegui começar agora porque a máquina que me roda está fora. Avise quem cuida do Hub.",
   "failure.unknown": () =>
     "Tive um problema e parei antes de terminar. Responda nesta thread para eu tentar de novo.",
+  "failure.interrupted": () =>
+    "Minha sessão acabou antes de eu conseguir responder. Me marque de novo nesta thread que eu recomeço.",
+  "failure.noAnswer": () =>
+    "Não consegui concluir este chamado e não tenho uma resposta para dar. Me marque de novo nesta thread para eu tentar outra vez.",
   "failure.details.show": () => "Detalhe técnico",
   "failure.details.hide": () => "Ocultar detalhe",
   "failure.mcpUnreachable": (params) =>
@@ -409,6 +421,8 @@ export const MESSAGE_KEYS: readonly MessageKey[] = [
   "failure.idle",
   "failure.machine",
   "failure.unknown",
+  "failure.interrupted",
+  "failure.noAnswer",
   "failure.details.show",
   "failure.details.hide",
   "failure.mcpUnreachable",

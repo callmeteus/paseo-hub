@@ -141,6 +141,17 @@ export interface TriggerProviderLifecycleResult {
   summary?: string;
 }
 
+/**
+ * What the lifecycle knows about the run that a provider hook cannot read from its contexts.
+ *
+ * `executionId` lets the provider ask what this run already posted, and `detail` carries the
+ * technical cause the daemon reported, so a provider can show it collapsed under the notice.
+ */
+export interface TriggerProviderRunMeta {
+  executionId?: string;
+  detail?: string;
+}
+
 export type TriggerProviderReactionState = JsonValue | null;
 export type TriggerProviderReactionResult = void | TriggerProviderReactionState;
 
@@ -201,12 +212,14 @@ export interface TriggerProvider<
     outputContext: OutputContext,
     result: TriggerProviderLifecycleResult,
     reactionState?: TriggerProviderReactionState,
+    meta?: TriggerProviderRunMeta,
   ): Promise<TriggerProviderReactionResult>;
   onAgentExecutionFailed?(
     triggerContext: TriggerContext,
     outputContext: OutputContext,
     reason: string,
     reactionState?: TriggerProviderReactionState,
+    meta?: TriggerProviderRunMeta,
   ): Promise<TriggerProviderReactionResult>;
   onAgentExecutionTerminal?(executionId: string, triggerContext: TriggerContext): Promise<void>;
   onMachineTerminated?(

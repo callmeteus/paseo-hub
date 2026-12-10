@@ -532,7 +532,7 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
             trigger.onAgentExecutionStarted?.(triggerContext, outputContext, reactionState) ??
             Promise.resolve(),
         ),
-      onAgentExecutionCompleted: (triggerContext, outputContext, result, reactionState) =>
+      onAgentExecutionCompleted: (triggerContext, outputContext, result, reactionState, meta) =>
         invoke(
           (trigger) =>
             trigger.onAgentExecutionCompleted?.(
@@ -540,9 +540,10 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
               outputContext,
               result,
               reactionState,
+              meta,
             ) ?? Promise.resolve(),
         ),
-      onAgentExecutionFailed: (triggerContext, outputContext, reason, reactionState) =>
+      onAgentExecutionFailed: (triggerContext, outputContext, reason, reactionState, meta) =>
         invoke(
           (trigger) =>
             trigger.onAgentExecutionFailed?.(
@@ -550,6 +551,7 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
               outputContext,
               reason,
               reactionState,
+              meta,
             ) ?? Promise.resolve(),
         ),
       onAgentExecutionTerminal: (executionId, triggerContext) =>

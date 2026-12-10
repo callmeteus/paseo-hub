@@ -208,6 +208,8 @@ export class HubHarness {
   private materializations = 0;
   private acceptanceExecutionId: string | undefined;
   private failureHooks = 0;
+  private readonly failureHookReports: { reason: string; executionId?: string; detail?: string }[] =
+    [];
   private resolveFailureNotification!: () => void;
   private readonly failureNotification = new Promise<void>((resolve) => {
     this.resolveFailureNotification = resolve;
@@ -921,8 +923,12 @@ export class HubHarness {
   async completeCurrentTurnWithoutFinishTimeline(agentId: string): Promise<void> {
     await this.requireDaemon().completesTurnWithoutFinishTimeline(agentId);
   }
-  async failCurrentTurn(agentId: string): Promise<void> {
-    await this.requireDaemon().failsTurn(agentId);
+  async failCurrentTurn(agentId: string, error?: string): Promise<void> {
+    await this.requireDaemon().failsTurn(agentId, error);
+  }
+  /** What the provider's failure hook received for each failed run, in order. */
+  failureReports(): readonly { reason: string; executionId?: string; detail?: string }[] {
+    return this.failureHookReports;
   }
   failCompletionHook(): void {
     this.completionHookFails = true;
@@ -2103,7 +2109,12 @@ export class HubHarness {
         await this.completionGate?.promise;
         if (this.completionHookFails) throw new Error("completion hook failed");
       },
-      onAgentExecutionFailed: async () => {
+      onAgentExecutionFailed: async (_triggerContext, _outputContext, reason, _state, meta) => {
+        this.failureHookReports.push({
+          reason,
+          ...(meta?.executionId === undefined ? {} : { executionId: meta.executionId }),
+          ...(meta?.detail === undefined ? {} : { detail: meta.detail }),
+        });
         this.failureHooks += 1;
         this.resolveFailureNotification();
         if (this.failureHookFails) throw new Error("failure hook failed");
@@ -2605,7 +2616,7 @@ class TestDaemon {
     });
     await new Promise((resolve) => setImmediate(resolve));
   }
-  async failsTurn(agentId: string): Promise<void> {
+  async failsTurn(agentId: string, error = "turn failed"): Promise<void> {
     this.send({
       type: "agent_stream",
       payload: {
@@ -2615,7 +2626,7 @@ class TestDaemon {
         event: {
           type: "turn_failed",
           provider: "opencode",
-          error: "turn failed",
+          error,
         },
       },
     });

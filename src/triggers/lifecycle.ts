@@ -2,6 +2,7 @@ import type {
   TriggerProvider,
   TriggerProviderLifecycleResult,
   TriggerProviderReactionState,
+  TriggerProviderRunMeta,
 } from "./index.js";
 
 export async function notifyDispatchAccepted(input: {
@@ -38,12 +39,14 @@ export async function notifyAgentExecutionCompleted(input: {
   outputContext: unknown;
   result: TriggerProviderLifecycleResult;
   reactionState?: TriggerProviderReactionState;
+  meta?: TriggerProviderRunMeta;
 }): Promise<TriggerProviderReactionState> {
   const result = await input.provider.onAgentExecutionCompleted?.(
     input.triggerContext,
     input.outputContext,
     input.result,
     input.reactionState,
+    input.meta,
   );
   return retainReactionState(input.reactionState, result);
 }
@@ -54,12 +57,14 @@ export async function notifyAgentExecutionFailed(input: {
   outputContext: unknown;
   reason: string;
   reactionState?: TriggerProviderReactionState;
+  meta?: TriggerProviderRunMeta;
 }): Promise<TriggerProviderReactionState> {
   const result = await input.provider.onAgentExecutionFailed?.(
     input.triggerContext,
     input.outputContext,
     input.reason,
     input.reactionState,
+    input.meta,
   );
   return retainReactionState(input.reactionState, result);
 }
