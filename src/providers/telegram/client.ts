@@ -118,7 +118,12 @@ export function createTelegramBotApi(options: CreateTelegramBotApiOptions): Tele
     }
     const envelope = EnvelopeSchema.parse(await response.json());
     if (!response.ok || !envelope.ok) {
-      throw new Error(`telegram ${method} failed: ${envelope.description ?? response.status}`);
+      // The HTTP status travels with the error so callers can tell a rejected token (401)
+      // from an outage (5xx) without parsing the message.
+      throw Object.assign(
+        new Error(`telegram ${method} failed: ${envelope.description ?? response.status}`),
+        { status: response.status },
+      );
     }
     return resultSchema.parse(envelope.result);
   }

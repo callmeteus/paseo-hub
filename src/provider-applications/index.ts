@@ -787,12 +787,15 @@ export async function activateProviderApplicationsAtStartup(options: {
   verifier: ProviderApplicationVerifier;
   inventory: ProviderApplicationInventory;
   callbackOrigin: string;
+  /** Limits the run to these providers; a retry passes only the ones that failed. */
+  only?: readonly Provider[];
 }): Promise<readonly { provider: Provider; error: unknown }[]> {
   const failures: { provider: Provider; error: unknown }[] = [];
   const storedProviders = new Map(
     (await options.store.readAll()).map((configuration) => [configuration.provider, configuration]),
   );
   for (const provider of PROVIDERS) {
+    if (options.only !== undefined && !options.only.includes(provider)) continue;
     const environmentConfiguration = options.environment[provider];
     const stored = storedProviders.get(provider);
     const configuration = environmentConfiguration ?? stored?.configuration;
