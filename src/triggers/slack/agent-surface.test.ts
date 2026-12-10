@@ -361,6 +361,85 @@ describe("Slack agent surface", () => {
     }
   });
 
+  it("keeps the working status off for rows written after the turn ended, and brings it back on a wake", async () => {
+    const { client, calls } = surfaceClient();
+    const target = runTarget({ display: "plan" });
+    const launch = context({ display: "plan" });
+    assert.equal(await beginSlackAgentRun(client, target), "agent");
+    await runTool(client, "slack.agent.finish", { session: "active", text: "Não fechou." }, launch);
+    await finishSlackAgentRun(client, target, "success");
+    const after = calls.length;
+
+    // The deploy follow still writes a running row with no turn working.
+    await runTool(
+      client,
+      "slack.agent.stage",
+      { id: "BAR", title: "Compilando BAR", status: "in_progress" },
+      launch,
+      { executionId: "exec-2" },
+    );
+    const idle = calls.slice(after);
+    assert.equal(
+      idle.some((call) => call.method === "status" && call.input.status === "processing"),
+      false,
+    );
+    assert.equal(lastCall(idle, "status")?.input.status, "active");
+
+    // A wake starts a turn again, and the stop button comes back with it.
+    assert.equal(await beginSlackAgentRun(client, target), "agent");
+    assert.equal(lastCall(calls, "status")?.input.status, "processing");
+  });
+
+  it("closes the card of a finished turn once the last row it wrote is done", async () => {
+    const { client, calls } = surfaceClient();
+    const target = runTarget({ display: "plan" });
+    const launch = context({ display: "plan" });
+    assert.equal(await beginSlackAgentRun(client, target), "agent");
+    await finishSlackAgentRun(client, target, "success");
+    await runTool(
+      client,
+      "slack.agent.stage",
+      { id: "BAR", title: "Compilando BAR", status: "in_progress" },
+      launch,
+      { executionId: "exec-2" },
+    );
+    assert.equal(calls.filter((call) => call.method === "stop").length, 0);
+    await runTool(
+      client,
+      "slack.agent.stage",
+      { id: "BAR", title: "Compilando BAR", status: "complete" },
+      launch,
+      { executionId: "exec-2" },
+    );
+    assert.equal(lastCall(calls, "stop")?.input.sessionStatus, "active");
+  });
+
+  it("does not copy the Hub's own row onto a new card when a card rotates", async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, calls } = surfaceClient();
+      bindSlackAgentClient(client);
+      const target = runTarget({ display: "timeline" });
+      const launch = context({ display: "timeline" });
+      assert.equal(await beginSlackAgentRun(client, target), "agent");
+      await projectSlackAgentTimeline({
+        executionId: "exec-1",
+        outputContext: launch.outputContext,
+        triggerContext: launch.triggerContext,
+        item: { type: "tool_call", callId: "c1", name: "bash", status: "running" },
+      });
+      await vi.advanceTimersByTimeAsync(3_000);
+      assert.equal(calls.filter((call) => call.method === "start").length, 1);
+      // Nothing but the Hub's counter is open: the card closes before Slack's limit, and no
+      // second card repeats the same line.
+      await vi.advanceTimersByTimeAsync(9 * MINUTE);
+      assert.equal(calls.filter((call) => call.method === "stop").length, 1);
+      assert.equal(calls.filter((call) => call.method === "start").length, 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("turns the status on and keeps the plan when a click resumes the run", async () => {
     let now = 1_000_000;
     setSlackAgentClockForTests(() => now);
