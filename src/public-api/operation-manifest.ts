@@ -3,6 +3,7 @@ import type {
   DeleteTriggerResult,
   DispatchManualRunResult,
   InstallConfigurationResult,
+  RetryRunResult,
   RevokeDaemonResult,
   InstallTriggerResult,
   IssueEnrollmentTokenResult,
@@ -26,6 +27,8 @@ import {
   InstalledConfigurationSchema,
   InstalledTriggerSchema,
   ProjectListSchema,
+  RetriedRunSchema,
+  RetryRunRequestSchema,
   RevokeDaemonRequestSchema,
   RevokedDaemonSchema,
   TriggerListSchema,
@@ -54,6 +57,7 @@ export type PublicOperationId =
   | "validateConfiguration"
   | "installConfiguration"
   | "dispatchManualRun"
+  | "retryRun"
   | "issueEnrollmentToken";
 
 export interface PublicOperationDefinition {
@@ -64,6 +68,7 @@ export interface PublicOperationDefinition {
   requestSchema?:
     | typeof InstallConfigurationRequestSchema
     | typeof DispatchManualRunRequestSchema
+    | typeof RetryRunRequestSchema
     | typeof RevokeDaemonRequestSchema
     | typeof TriggerYamlRequestSchema;
   querySchema?: typeof SlackChannelsQuerySchema | typeof SlackMessagesQuerySchema;
@@ -81,6 +86,7 @@ export interface PublicOperationDefinition {
     | typeof SlackChannelListSchema
     | typeof SlackMessageListSchema
     | typeof DispatchedManualRunSchema
+    | typeof RetriedRunSchema
     | typeof EnrollmentTokenSchema
     | typeof RevokedDaemonSchema;
   successStatus: 200 | 201;
@@ -97,6 +103,7 @@ export interface PublicOperationDefinition {
     | "validation"
     | "configuration"
     | "manual-run"
+    | "run-retry"
     | "enrollment-token"
     | "daemon-revocation";
   summary: string;
@@ -120,6 +127,7 @@ export interface PublicOperationDefinition {
     | ValidateConfigurationResult
     | InstallConfigurationResult
     | DispatchManualRunResult
+    | RetryRunResult
     | IssueEnrollmentTokenResult
     | RevokeDaemonResult
   >;
@@ -414,6 +422,33 @@ export const publicOperationManifest: readonly PublicOperationDefinition[] = [
     },
     invoke: (operations, authorization, input) =>
       operations.dispatchManualRun(authorization, DispatchManualRunRequestSchema.parse(input)),
+  },
+  {
+    id: "retryRun",
+    method: "post",
+    path: "/api/v1/runs/retry",
+    scope: "runs:dispatch",
+    requestSchema: RetryRunRequestSchema,
+    successSchema: RetriedRunSchema,
+    successStatus: 200,
+    resultMapping: "run-retry",
+    summary: "Retry a run from its stored event",
+    description:
+      "Looks up the stored Slack event by delivery id and feeds it through the triggers again as a new delivery, so the run starts over with the thread as it is now. A run still in progress for that event is refused, and so is one that already succeeded unless force is true.",
+    tag: "Runs",
+    responses: {
+      200: "The event was accepted again and the triggers were notified.",
+      400: "The JSON request is malformed or has invalid fields.",
+      401: "The bearer credential is missing, malformed, or revoked.",
+      403: "The bearer credential lacks runs:dispatch.",
+      404: "No stored event has that delivery id in the credential's organization.",
+      409: "A run for that event is still in progress, or already succeeded.",
+      422: "The stored event is not one the Hub can replay, or the replay was dropped.",
+      500: "The operation failed unexpectedly.",
+      503: "Hub authentication or storage is unavailable.",
+    },
+    invoke: (operations, authorization, input) =>
+      operations.retryRun(authorization, RetryRunRequestSchema.parse(input)),
   },
   {
     id: "issueEnrollmentToken",

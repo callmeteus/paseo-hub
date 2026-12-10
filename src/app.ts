@@ -36,7 +36,7 @@ import type {
   ExecutionDeadlineClock,
 } from "./daemons/lifecycle.js";
 import type { TriggerProviderFactory, TriggerProviderResources } from "./providers/registration.js";
-import type { TriggerProvider, TriggerSource } from "./triggers/index.js";
+import type { TriggerHandler, TriggerProvider, TriggerSource } from "./triggers/index.js";
 import { setSlackAgentSessionStopHandler } from "./triggers/slack/agent-surface.js";
 import { slackExecutionTargetsSession } from "./triggers/slack/session-target.js";
 import {
@@ -58,6 +58,7 @@ import { CliAuthorizations } from "./cli-authorizations/index.js";
 import type { BrowserOrganizationAccess } from "./auth/browser-organization-access.js";
 import { createPublicApi, type PublicApi, type PublicApiComposition } from "./public-api/index.js";
 import { createPublicOperations } from "./public-operations/index.js";
+import { createRetryRun } from "./public-operations/retry-run.js";
 import { createDatabasePublicOperationRepository } from "./public-operations/database-adapter.js";
 import type { EntitlementsService } from "./entitlements/service.js";
 import type { ExecutionAuthority } from "./execution-authority/index.js";
@@ -358,6 +359,7 @@ export function createHubApplication(options: HubRuntimeOptions): HubApplication
     storeForProject,
     agentValidator,
     daemons,
+    workflowDispatcher,
   );
   const publicApi = createPublicApi(options.publicApi, publicOperations);
   const operations: HubOperations = {
@@ -442,6 +444,7 @@ function createAppPublicOperations(
   configurationForProject: (projectId: string) => ProjectConfigurationStore,
   daemonAgentValidator: DaemonAgentConfigurationValidator | null,
   activeDaemons: ActiveDaemonRegistry | null,
+  dispatchEvent: TriggerHandler,
 ) {
   if (options.database === null || manualSource === undefined || daemonAgentValidator === null) {
     return null;
@@ -463,6 +466,7 @@ function createAppPublicOperations(
           daemonAgentValidator ?? undefined,
         ),
       dispatchManualEvent: (input) => dispatchManualTrigger(manualSource, input),
+      retryRun: createRetryRun(database, dispatchEvent),
     },
     options.daemonClock,
   );

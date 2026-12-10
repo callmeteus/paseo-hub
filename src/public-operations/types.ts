@@ -123,6 +123,25 @@ export type IssueEnrollmentTokenResult =
   | { status: "credential_revoked" }
   | InfrastructureUnavailable;
 
+export interface RetryRunInput {
+  deliveryId: string;
+  force?: boolean | undefined;
+}
+
+export type RetryRunResult =
+  | {
+      status: "retried";
+      deliveryId: string;
+      retryDeliveryId: string;
+      providerEventReceiptId: string;
+    }
+  | { status: "receipt_not_found" }
+  | { status: "unsupported_event" }
+  | { status: "run_in_progress" }
+  | { status: "already_succeeded" }
+  | { status: "retry_dropped"; reason: string }
+  | InfrastructureUnavailable;
+
 export type RevokeDaemonResult =
   | { status: "revoked"; daemonId: string; slug: string }
   | { status: "not_found" }
@@ -278,6 +297,7 @@ export interface PublicOperations {
     authorization: PublicAuthorization,
     input: DispatchManualRunInput,
   ): Promise<DispatchManualRunResult>;
+  retryRun(authorization: PublicAuthorization, input: RetryRunInput): Promise<RetryRunResult>;
   issueEnrollmentToken(authorization: PublicAuthorization): Promise<IssueEnrollmentTokenResult>;
   revokeDaemon(
     authorization: PublicAuthorization,
@@ -325,6 +345,8 @@ export interface PublicOperationRepository {
 }
 
 export interface PublicOperationCapabilities {
+  /** Feeds a stored event through the triggers again. Absent when the Hub has no database. */
+  retryRun?(input: { organizationId: string } & RetryRunInput): Promise<RetryRunResult>;
   triggerForOrganization?(organizationId: string): {
     list(): Promise<readonly PublicTrigger[]>;
     validate(yaml: string): Promise<{ name: string }>;

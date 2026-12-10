@@ -345,6 +345,35 @@ export const RevokeDaemonRequestSchema = z
     example: { daemonId: "84af3583-23ff-4fcc-9838-ed3262499be2" },
   });
 
+export const RetryRunRequestSchema = z
+  .object({
+    deliveryId: z.string().min(1).max(200),
+    force: z.boolean().optional(),
+  })
+  .strict()
+  .openapi("RetryRunRequest", {
+    description:
+      "The delivery id of the Slack event that started the run, such as slack-C096XDA2478-1796927115.780799. The Hub feeds the stored event through its triggers again as a new delivery. A run that already succeeded is refused unless force is true.",
+    example: { deliveryId: "slack-C096XDA2478-1796927115.780799" },
+  });
+
+export const RetriedRunSchema = z
+  .object({
+    deliveryId: z.string(),
+    retryDeliveryId: z.string(),
+    providerEventReceiptId: z.string(),
+    retried: z.literal(true),
+  })
+  .strict()
+  .openapi("RetriedRun", {
+    example: {
+      deliveryId: "slack-C096XDA2478-1796927115.780799",
+      retryDeliveryId: "slack-C096XDA2478-1796927115.780799-retry-1796930000000",
+      providerEventReceiptId: "0d2b4f4e-8a1f-4d2c-9a53-2f2f3a9f0c11",
+      retried: true,
+    },
+  });
+
 export const RevokedDaemonSchema = z
   .object({
     daemonId: z.string().uuid(),

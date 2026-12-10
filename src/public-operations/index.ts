@@ -256,6 +256,17 @@ export function createPublicOperations(
         return storageUnavailableOrThrow(error);
       }
     },
+    async retryRun(authorization, input) {
+      if (capabilities.retryRun === undefined) return { status: "infrastructure_unavailable" };
+      try {
+        return await capabilities.retryRun({
+          organizationId: authorization.organizationId,
+          ...input,
+        });
+      } catch (error) {
+        return storageUnavailableOrThrow(error);
+      }
+    },
     async revokeDaemon(authorization, input) {
       try {
         const outcome = await repository.revokeDaemon(authorization.organizationId, input.daemonId);
