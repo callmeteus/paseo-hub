@@ -267,6 +267,16 @@ interface ThreadBook {
   codeChannelSkipped: boolean;
   /** Renews the native indicator while a run is in flight. Absent when no run is open. */
   heartbeat: ReturnType<typeof setInterval> | undefined;
+  /**
+   * Whether the agent is working a turn right now.
+   *
+   * It is true from `beginSlackAgentRun` to the end of the run, and false while the agent
+   * waits (a final reply, a question for a person, a wake). Only a working turn may show the
+   * "working" status with its stop button; rows the deploy follow writes after the turn ended
+   * must not bring it back. `undefined` means this process never saw the turn begin (the Hub
+   * restarted mid-run), and it is treated as working.
+   */
+  turnActive: boolean | undefined;
   /** The card the last run of this thread left, which the next run reopens. */
   lastStream: ExecutionStream | undefined;
 }
@@ -414,6 +424,8 @@ export async function beginSlackAgentRun(
 ): Promise<"agent" | "fallback"> {
   const book = bookFor(target);
   if (book.fallback) return "fallback";
+  // A wake or a resume starts a turn again, so the stop button comes back with it.
+  book.turnActive = true;
   const api = agentApi(client);
   if (api === undefined) {
     book.fallback = true;
@@ -482,6 +494,7 @@ export async function finishSlackAgentRun(
   forgetSlackReplies(threadKey(target));
   // Nothing may renew the indicator after this point either.
   stopProcessingHeartbeat(book);
+  if (book !== undefined) book.turnActive = false;
   if (book?.fallback === true) {
     if (kind === "failure") throw new Error("Slack agent surface is unavailable");
     return;
@@ -609,6 +622,7 @@ async function closeStoppedSlackSession(key: string): Promise<void> {
   if (api === undefined) return;
   // The person stopped the run, so the indicator must stay off.
   stopProcessingHeartbeat(book);
+  book.turnActive = false;
   const target: SlackAgentRunTarget = {
     organizationId: book.organizationId,
     teamId: book.teamId,
@@ -1330,13 +1344,11 @@ async function rotateExpiredStreams(
     if (stream.ts === undefined || stream.openedAt === undefined) continue;
     if (clock() - stream.openedAt < STREAM_ROTATE_AFTER_MS) continue;
     // A card with no open step has nothing to lose to Slack's limit and nothing to move.
-    const stillOpen = [...stream.tasks.values()].some(
-      (task) =>
-        task.id !== WORKING_ROW_ID && (task.status === "pending" || task.status === "in_progress"),
-    );
-    if (!stillOpen) continue;
+    const moving = stepsToMove(stream).length > 0;
+    if (!moving && !autoRowOpen(stream)) continue;
     await closeStream(api, target, stream, "processing");
-    await deliver(api, book, target, stream, []);
+    // Only the Hub's own counter row would repeat on the new card, so the next action opens it.
+    if (moving) await deliver(api, book, target, stream, []);
   }
 }
 
@@ -1867,6 +1879,7 @@ async function deliver(
     });
     if (appended.ok || appended.error !== "message_not_in_streaming_state") {
       refuseOrThrow(appended);
+      await closeIfIdle(api, book, target, stream);
       return;
     }
     // Slack already ended this card (its own ten-minute limit), so the rows open on it move
@@ -1899,6 +1912,49 @@ async function deliver(
   stream.openedAt = clock();
   stream.firstOpenedAt ??= stream.openedAt;
   armRotation(api, book, target, stream);
+  await settleIdleSession(api, book, target);
+  await closeIfIdle(api, book, target, stream);
+}
+
+/** Steps a rotation has to draw again: open rows of the agent, not the Hub's own counters. */
+function stepsToMove(stream: ExecutionStream): TaskState[] {
+  return [...stream.tasks.values()].filter(
+    (task) =>
+      task.id !== WORKING_ROW_ID &&
+      task.id !== AUTO_PROGRESS_ROW_ID &&
+      (task.status === "pending" || task.status === "in_progress"),
+  );
+}
+
+/** Whether the Hub's own "doing something" row is still running on the card. */
+function autoRowOpen(stream: ExecutionStream): boolean {
+  return stream.tasks.get(AUTO_PROGRESS_ROW_ID)?.status === "in_progress";
+}
+
+/**
+ * Closes a card at once when no turn is working and no step is left open on it.
+ *
+ * That is the end of what the deploy follow writes after the agent finished: every row is
+ * done, so nothing on the card moves any more and its status must not keep spinning.
+ *
+ * @param api - Agent surface calls of the workspace bot
+ * @param book - The thread book
+ * @param target - Channel and thread of the run
+ * @param stream - The card that was just written
+ * @returns Nothing
+ */
+async function closeIfIdle(
+  api: SlackAgentApi,
+  book: ThreadBook,
+  target: SlackAgentRunTarget,
+  stream: ExecutionStream,
+): Promise<void> {
+  if (book.turnActive !== false || stream.ts === undefined) return;
+  const open = [...stream.tasks.values()].some(
+    (task) => task.status === "pending" || task.status === "in_progress",
+  );
+  if (open) return;
+  await closeStream(api, target, stream, "active");
 }
 
 /** Id of the placeholder row a card carries when it has no other row to show. */
@@ -1971,12 +2027,20 @@ function armRotation(
     // With no step open there is nothing a Slack timeout could turn into a warning, and a
     // new card would have nothing to show. The card stays, and the next output replaces it
     // if Slack ended it meanwhile.
-    const stillOpen = [...stream.tasks.values()].some(
-      (task) =>
-        task.id !== WORKING_ROW_ID && (task.status === "pending" || task.status === "in_progress"),
-    );
-    if (!stillOpen) return;
-    const session = book.heartbeat === undefined ? "active" : "processing";
+    const moving = stepsToMove(stream).length > 0;
+    const session = book.turnActive !== false ? "processing" : "active";
+    if (!moving) {
+      // The Hub's own counter row would be turned into a warning by Slack's limit, and a card
+      // that nobody works on would keep the working status. Both close the card, and nothing
+      // is redrawn: the next action opens a fresh card, so the thread does not fill with
+      // copies of the same line.
+      if (autoRowOpen(stream) || book.turnActive === false) {
+        closeStream(api, target, stream, session).catch((error: unknown) => {
+          reportSlackFailure(error, "slack.agent.stream.rotate", target);
+        });
+      }
+      return;
+    }
     // The rows that go on are drawn again on the new card right away, with their real status,
     // so the thread never shows a finished-looking card for work that is still running.
     closeStream(api, target, stream, session)
@@ -2058,10 +2122,39 @@ async function renewProcessing(
   book: ThreadBook,
   target: SlackAgentRunTarget,
 ): Promise<void> {
+  // A row written after the turn ended (the deploy follow) is not work of the agent, so it
+  // must not bring the status and its stop button back.
+  if (book.turnActive === false) return;
   if (book.processingAt !== undefined && clock() - book.processingAt <= PROCESSING_RENEW_AFTER_MS) {
     return;
   }
   await refreshProcessing(api, book, target);
+}
+
+/**
+ * Puts the session back to idle after a card was written while no turn is working.
+ *
+ * Opening a stream can show the working status by itself, and that status carries the stop
+ * button. With nobody working, the button would spin until Slack gave up, so the session is
+ * set to `active` again. A failure here only costs the cosmetic reset, so it is reported and
+ * not thrown.
+ *
+ * @param api - Agent surface calls of the workspace bot
+ * @param book - The thread book
+ * @param target - Channel and thread of the run
+ * @returns Nothing
+ */
+async function settleIdleSession(
+  api: SlackAgentApi,
+  book: ThreadBook,
+  target: SlackAgentRunTarget,
+): Promise<void> {
+  if (book.turnActive !== false) return;
+  try {
+    await setSession(api, target, book.heldSession === "suspended" ? "suspended" : "active");
+  } catch (error) {
+    reportSlackFailure(error, "slack.agent.session.idle", target);
+  }
 }
 
 /**
@@ -2413,6 +2506,7 @@ function bookFor(target: SlackAgentRunTarget): ThreadBook {
     codeChannelId: undefined,
     codeChannelSkipped: false,
     heartbeat: undefined,
+    turnActive: undefined,
     lastStream: undefined,
   };
   threads.set(key, created);
