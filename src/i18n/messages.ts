@@ -122,8 +122,17 @@ export interface MessageCatalog {
   "duration.seconds": (params: MessageParams) => string;
   /** A whole number of minutes, already chosen by the caller. */
   "duration.minutes": (params: MessageParams) => string;
-  /** The step the Hub shows by itself when a tool has been running for a while. */
-  "progress.awaiting": (params: MessageParams) => string;
+  /** Automatic card rows, one per kind of action. `count` is how many in a row. */
+  "progress.shell": (params: MessageParams) => string;
+  "progress.read": (params: MessageParams) => string;
+  "progress.search": (params: MessageParams) => string;
+  "progress.edit": (params: MessageParams) => string;
+  "progress.web": (params: MessageParams) => string;
+  "progress.other": (params: MessageParams) => string;
+  /** `server` is the MCP server the call went to. */
+  "progress.mcp": (params: MessageParams) => string;
+  /** Detail of the automatic row once it closes. `duration` is already short. */
+  "progress.summary": (params: MessageParams) => string;
   /** Agent-facing steer sent once before the hard deadline. `remaining` is already formatted. */
   "agent.deadline.warning": (params: MessageParams) => string;
 }
@@ -246,7 +255,16 @@ export const en: MessageCatalog = {
     "When this trigger continues the conversation, the next message there resumes this same agent.",
   "duration.seconds": (params) => counted(params, "second", "seconds"),
   "duration.minutes": (params) => counted(params, "minute", "minutes"),
-  "progress.awaiting": (params) => `Waiting · ${text(params, "duration")}`,
+  "progress.shell": (params) => repeated(params, "Running a command", "Running commands"),
+  "progress.read": (params) => repeated(params, "Reading a file", "Reading files"),
+  "progress.search": (params) => repeated(params, "Searching the code", "Searching the code"),
+  "progress.edit": (params) => repeated(params, "Editing a file", "Editing files"),
+  "progress.web": (params) => repeated(params, "Checking the web", "Checking the web"),
+  "progress.other": (params) => repeated(params, "Working…", "Working…"),
+  "progress.mcp": (params) =>
+    repeated(params, `Querying ${text(params, "server")}`, `Querying ${text(params, "server")}`),
+  "progress.summary": (params) =>
+    `${counted(params, "action", "actions")} · ${text(params, "duration")}`,
   "agent.deadline.warning": (params) =>
     `Time left: ${text(params, "remaining")}. Deliver what you already have before this run is stopped: open a draft pull request, or reply with the current state and the path of the work, then end your turn.`,
 };
@@ -362,7 +380,20 @@ export const ptBR: MessageCatalog = {
     "Quando este gatilho continua a conversa, a próxima mensagem de lá retoma este mesmo agente.",
   "duration.seconds": (params) => counted(params, "segundo", "segundos"),
   "duration.minutes": (params) => counted(params, "minuto", "minutos"),
-  "progress.awaiting": (params) => `Aguardando · ${text(params, "duration")}`,
+  "progress.shell": (params) => repeated(params, "Executando comando", "Executando comandos"),
+  "progress.read": (params) => repeated(params, "Lendo arquivo", "Lendo arquivos"),
+  "progress.search": (params) => repeated(params, "Procurando no código", "Procurando no código"),
+  "progress.edit": (params) => repeated(params, "Editando arquivo", "Editando arquivos"),
+  "progress.web": (params) => repeated(params, "Consultando a web", "Consultando a web"),
+  "progress.other": (params) => repeated(params, "Trabalhando…", "Trabalhando…"),
+  "progress.mcp": (params) =>
+    repeated(
+      params,
+      `Consultando ${text(params, "server")}`,
+      `Consultando ${text(params, "server")}`,
+    ),
+  "progress.summary": (params) =>
+    `${counted(params, "ação", "ações")} · ${text(params, "duration")}`,
   "agent.deadline.warning": (params) =>
     `Tempo restante: ${text(params, "remaining")}. Entregue o que já tiver antes desta execução ser encerrada: abra um pull request em rascunho ou responda com o estado e o caminho do trabalho, e termine o turno.`,
 };
@@ -448,7 +479,14 @@ export const MESSAGE_KEYS: readonly MessageKey[] = [
   "agent.question.resumes",
   "duration.seconds",
   "duration.minutes",
-  "progress.awaiting",
+  "progress.shell",
+  "progress.read",
+  "progress.search",
+  "progress.edit",
+  "progress.web",
+  "progress.other",
+  "progress.mcp",
+  "progress.summary",
   "agent.deadline.warning",
 ];
 
@@ -518,6 +556,18 @@ export function formatElapsed(locale: string | undefined, ms: number): string {
 }
 
 /**
+ * The total time of a row, as short as `12 s` or `2 min`, the same in every locale.
+ *
+ * @param ms - Milliseconds elapsed, zero or more
+ * @returns The compact duration
+ */
+export function formatShortElapsed(ms: number): string {
+  const seconds = Math.max(1, Math.round(ms / 1000));
+  if (seconds < 60) return `${String(seconds)} s`;
+  return `${String(Math.max(1, Math.round(seconds / 60)))} min`;
+}
+
+/**
  * Under a minute the value is seconds. From a minute up it is whole minutes.
  *
  * @param locale - Locale of the trigger, or undefined for English
@@ -527,7 +577,9 @@ export function formatElapsed(locale: string | undefined, ms: number): string {
 function formatDuration(locale: string | undefined, ms: number): string {
   const seconds = Math.max(1, Math.round(ms / 1000));
   if (seconds < 60) return message(locale, "duration.seconds", { count: seconds });
-  return message(locale, "duration.minutes", { count: Math.max(1, Math.round(seconds / 60)) });
+  return message(locale, "duration.minutes", {
+    count: Math.max(1, Math.round(seconds / 60)),
+  });
 }
 
 /**
@@ -540,6 +592,19 @@ function text(params: MessageParams, name: string): string {
   const found = params[name];
   if (found === undefined) throw new Error(`message parameter is missing: ${name}`);
   return String(found);
+}
+
+/**
+ * A label that counts the repeats of the same action, such as `Running commands (3)`.
+ *
+ * @param params - Carries `count`, how many calls of this kind came in a row
+ * @param once - Label for a single call
+ * @param many - Label for two or more calls, which also gets the count
+ * @returns The label
+ */
+function repeated(params: MessageParams, once: string, many: string): string {
+  const count = Number(text(params, "count"));
+  return count > 1 ? `${many} (${String(count)})` : once;
 }
 
 function counted(params: MessageParams, singular: string, plural: string): string {
