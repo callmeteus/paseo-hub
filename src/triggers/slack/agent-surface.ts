@@ -33,7 +33,12 @@ import {
   SLACK_CHOICE_LIMIT,
   type SlackChoice,
 } from "./feedback.js";
-import { forgetSlackReplies, resetSlackRepliesForTests, takeSlackReply } from "./last-reply.js";
+import {
+  forgetSlackReplies,
+  noteSlackRunReplied,
+  resetSlackRepliesForTests,
+  takeSlackReply,
+} from "./last-reply.js";
 
 /**
  * When the card is closed and a new one opened, so the stream never reaches Slack's limit.
@@ -483,11 +488,14 @@ export function slackAgentRunFellBack(target: SlackAgentRunTarget): boolean {
  * @param client - Workspace bot
  * @param target - Channel and thread of the run
  * @param kind - Whether the run succeeded or the work stopped with an error
+ * @param failureReason - Plain sentence shown as the detail of every row the failure closes, so
+ *   a warning on the card always says why. Ignored unless `kind` is `failure`
  */
 export async function finishSlackAgentRun(
   client: SlackBotClient,
   target: SlackAgentRunTarget,
   kind: "success" | "failure",
+  failureReason?: string,
 ): Promise<void> {
   const book = threads.get(threadKey(target));
   // The run is over, so a reply no finish consumed can never take the buttons now.
@@ -508,7 +516,7 @@ export async function finishSlackAgentRun(
       return;
     }
     if (kind === "failure") {
-      await finishFailedSession(api, target, open, book);
+      await finishFailedSession(api, target, open, book, failureReason);
       return;
     }
     await closeOpenStreams(api, target, open, "active");
@@ -540,8 +548,9 @@ async function finishFailedSession(
   target: SlackAgentRunTarget,
   open: readonly ExecutionStream[],
   book: ThreadBook | undefined,
+  failureReason: string | undefined,
 ): Promise<void> {
-  for (const stream of open) await markInProgressFailed(api, target, stream);
+  for (const stream of open) await markInProgressFailed(api, target, stream, failureReason);
   await closeOpenStreams(api, target, open, "active");
   if (book !== undefined) {
     book.heldSession = "active";
@@ -570,6 +579,7 @@ async function closeOpenStreams(
     if (stream.ts === undefined) {
       // Nothing was ever streamed for this execution. Its answer still belongs in the thread.
       if (session !== "processing") owed = takeFinalAssistantText(stream) ?? owed;
+      if (owed !== undefined) noteSlackRunReplied(stream.executionId);
       continue;
     }
     await closeStream(api, target, stream, session);
@@ -1703,6 +1713,7 @@ async function closeModelStream(
       ? [...choiceBlocks, ...feedback]
       : undefined;
   const owed = takeFinalAssistantText(stream);
+  noteFinishReplied(executionId, owed, text, choices);
   if (stream?.ts !== undefined) {
     await stopWithAssistantText(api, book, target, stream, session, blocks, owed, text);
   } else if (blocks !== undefined || owed !== undefined) {
@@ -1734,6 +1745,18 @@ async function closeModelStream(
   }
   book.heldSession = session;
   book.agentClosed = true;
+}
+
+/** Records that a finish wrote something the person reads: text, owed assistant text or buttons. */
+function noteFinishReplied(
+  executionId: string,
+  owed: string | undefined,
+  text: string | undefined,
+  choices: readonly SlackChoice[] | undefined,
+): void {
+  if (owed !== undefined || (text ?? "").trim().length > 0 || (choices?.length ?? 0) > 0) {
+    noteSlackRunReplied(executionId);
+  }
 }
 
 /**
@@ -2261,6 +2284,7 @@ async function markInProgressFailed(
   api: SlackAgentApi,
   target: SlackAgentRunTarget,
   stream: ExecutionStream,
+  failureReason: string | undefined,
 ): Promise<void> {
   // The Hub's own row ends as done: the run dying is not a failure of that step.
   const failing = [...stream.tasks.values()].filter(
@@ -2270,6 +2294,8 @@ async function markInProgressFailed(
   for (const task of failing) {
     task.status = "error";
     task.failedByHub = true;
+    // A warning with no reason reads as a step that broke. Say the run ended instead.
+    if (failureReason !== undefined && failureReason.length > 0) task.details = failureReason;
   }
   if (stream.ts === undefined) return;
   const marked = await api.appendAgentStream({

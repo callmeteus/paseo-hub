@@ -21,10 +21,12 @@ export function missingBillingUrl(): Promise<string> {
 const TIMEOUT_FAILURE_REASONS = new Set(["whole_run_timeout", "step_hard_timeout", "timeout"]);
 const IDLE_FAILURE_REASONS = new Set(["idle_timeout", "step_idle_timeout"]);
 const MACHINE_FAILURE_REASONS = new Set(["launch_failed", "daemon_disconnected"]);
+const INTERRUPTED_FAILURE_REASONS = new Set(["agent_interrupted"]);
 
 const TIMEOUT_NOTICE: MessageKey = "failure.timeout";
 const IDLE_NOTICE: MessageKey = "failure.idle";
 const MACHINE_NOTICE: MessageKey = "failure.machine";
+const INTERRUPTED_NOTICE: MessageKey = "failure.interrupted";
 const UNKNOWN_NOTICE: MessageKey = "failure.unknown";
 const DENIED_TOOLS_PROVIDER_REASON = /^Provider '([^']+)' cannot deny tools$/u;
 
@@ -83,6 +85,7 @@ function agentFailureMessageKey(reason: string): MessageKey {
   if (TIMEOUT_FAILURE_REASONS.has(reason)) return TIMEOUT_NOTICE;
   if (IDLE_FAILURE_REASONS.has(reason)) return IDLE_NOTICE;
   if (MACHINE_FAILURE_REASONS.has(reason)) return MACHINE_NOTICE;
+  if (INTERRUPTED_FAILURE_REASONS.has(reason)) return INTERRUPTED_NOTICE;
   return UNKNOWN_NOTICE;
 }
 
@@ -135,24 +138,31 @@ const MAX_FAILURE_DETAILS = 1500;
  * The sentence a person reads, plus the daemon text when the reason is not a catalogued code.
  *
  * Catalogued reasons already say what happened. An unrecognized reason, including a
- * provider sentence, stays out of the sentence and is collapsed by the provider.
+ * provider sentence, stays out of the sentence and is collapsed by the provider. When the
+ * daemon reported its own cause (`options.detail`), a catalogued sentence keeps that cause
+ * collapsed under it, so the person reads the plain sentence and an engineer finds the error.
  */
 export async function agentFailureCard(
   reason: string,
   organizationId: string,
   billingUrlForOrganization: (organizationId: string) => Promise<string>,
-  options: { now?: Date; locale?: string | undefined } = {},
+  options: { now?: Date; locale?: string | undefined; detail?: string | undefined } = {},
 ): Promise<{ summary: string; details: string }> {
   return {
     summary: await agentFailureNotice(reason, organizationId, billingUrlForOrganization, options),
-    details: failureDetails(reason),
+    details: isCataloguedFailure(reason)
+      ? truncateDetails(options.detail ?? "")
+      : failureDetails(reason),
   };
 }
 
 function failureDetails(reason: string): string {
   if (isCataloguedFailure(reason)) return "";
-  const trimmed = reason.trim();
-  if (trimmed.length === 0) return "";
+  return truncateDetails(reason);
+}
+
+function truncateDetails(text: string): string {
+  const trimmed = text.trim();
   if (trimmed.length <= MAX_FAILURE_DETAILS) return trimmed;
   return `${trimmed.slice(0, MAX_FAILURE_DETAILS - 3)}...`;
 }

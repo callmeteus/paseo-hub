@@ -178,6 +178,12 @@ export class DaemonDispatchLifecycle {
   private readonly startedExecutions = new Set<string>();
   private readonly pendingStreamHandlersByExecution = new Map<string, Promise<void>>();
   private readonly deadlineTimersByExecution = new Map<string, () => void>();
+  /**
+   * The error of the last `turn_failed` a run reported that did not end it. A later session
+   * loss or idle timeout closes the run with a generic reason, and this is the real cause the
+   * notice shows collapsed under its sentence.
+   */
+  private readonly lastTurnFailures = new Map<string, string>();
   private readonly runtimeWarningTimers = new Map<string, () => void>();
   private readonly runtimeWarningsSent = new Set<string>();
   private readonly activeExecutionDispatches = new Map<string, Promise<unknown>>();
@@ -810,6 +816,7 @@ export class DaemonDispatchLifecycle {
         await this.refreshAgentIdleDeadline(executionId, observedAt);
         return;
       case "turn_failed":
+        this.lastTurnFailures.set(executionId, event.error);
         await this.refreshAgentIdleDeadline(executionId, observedAt);
         await this.settleTurnFailure(executionId, event);
         return;
@@ -1695,7 +1702,16 @@ export class DaemonDispatchLifecycle {
     if (execution.workflowStepRunId !== null && !workflowStepOwnsSlackSession(execution)) {
       return;
     }
-    const reactionState = await notifyIndividualExecution(provider, execution, failureReason);
+    const detail = this.lastTurnFailures.get(execution.id);
+    if (execution.status !== "running" && execution.status !== "spawning") {
+      this.lastTurnFailures.delete(execution.id);
+    }
+    const reactionState = await notifyIndividualExecution(
+      provider,
+      execution,
+      failureReason,
+      detail,
+    );
     await this.options.database.setAgentExecutionReactionState(execution.id, reactionState);
   }
 
@@ -2276,6 +2292,7 @@ async function notifyIndividualExecution(
   provider: TriggerProvider,
   execution: AgentExecutionRecord,
   failureReason?: string,
+  detail?: string,
 ): Promise<TriggerProviderReactionState> {
   if (execution.status === "failed") {
     return notifyAgentExecutionFailed({
@@ -2284,6 +2301,7 @@ async function notifyIndividualExecution(
       outputContext: execution.outputContext,
       reason: failureReason ?? executionFailureReason(execution) ?? "agent_execution_failed",
       reactionState: execution.reactionState,
+      meta: { executionId: execution.id, ...(detail === undefined ? {} : { detail }) },
     });
   } else if (execution.status === "succeeded") {
     return notifyAgentExecutionCompleted({
@@ -2292,6 +2310,7 @@ async function notifyIndividualExecution(
       outputContext: execution.outputContext,
       result: { status: "succeeded" },
       reactionState: execution.reactionState,
+      meta: { executionId: execution.id },
     });
   } else {
     return notifyAgentExecutionStarted({

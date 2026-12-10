@@ -60,4 +60,29 @@ export function forgetSlackReplies(threadKey: string): void {
 /** Clears every record. Tests call this so one case cannot see another case's reply. */
 export function resetSlackRepliesForTests(): void {
   replies.clear();
+  repliedExecutions.clear();
+}
+
+/**
+ * Executions that put at least one message in their thread.
+ *
+ * The Hub reads this when a run closes, to tell a run that answered from one that ended
+ * without saying anything. It lives in memory, like the last reply above: a Hub restart in the
+ * middle of a run forgets it, and the worst outcome is one extra notice after an answer.
+ */
+const repliedExecutions = new Set<string>();
+
+/** Records that this execution posted a message to its thread. */
+export function noteSlackRunReplied(executionId: string): void {
+  repliedExecutions.add(executionId);
+}
+
+/** Whether this execution posted a message to its thread. */
+export function slackRunReplied(executionId: string): boolean {
+  return repliedExecutions.has(executionId);
+}
+
+/** Drops the record once the run is closed and its notice, if any, was decided. */
+export function forgetSlackRunReplied(executionId: string): void {
+  repliedExecutions.delete(executionId);
 }

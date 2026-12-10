@@ -41,7 +41,9 @@ import {
   readSlackInvocationParserMessage,
   readSlackPromptBody,
 } from "./match.js";
-import { closingOutcome } from "./outcome.js";
+import { declaredOutcome, closingOutcome } from "./outcome.js";
+import { forgetSlackRunReplied, slackRunReplied } from "./last-reply.js";
+import { message as catalogMessage } from "../../i18n/messages.js";
 import { addReactionOnce, clearReactionMarks, closingMarksToClear } from "./react.js";
 import { defaultInputs, matchesInputFilters, parseInvocation } from "../invocation.js";
 
@@ -643,11 +645,26 @@ export function createSlackTriggerProvider(options: {
         );
       }
     },
-    async onAgentExecutionCompleted(context, outputContext, _result, reactionState) {
+    async onAgentExecutionCompleted(context, outputContext, _result, reactionState, meta) {
       await applyBoundaryReactions(options.client, context, outputContext, "finish", reactionState);
       await finishSlackAgentLifecycle(options.client, context, outputContext, "success");
+      // A run that declared `failed` and never wrote to the thread would end in silence: the
+      // reaction alone does not tell the person why. Any message, even an unhelpful one, means
+      // the thread already has an answer to read.
+      if (
+        declaredOutcome(reactionState) === "failed" &&
+        meta?.executionId !== undefined &&
+        !slackRunReplied(meta.executionId)
+      ) {
+        await failWithNotice(options.client, context.target, {
+          summary: catalogMessage(context.target.locale, "failure.noAnswer"),
+          details: "",
+        });
+      }
+      if (meta?.executionId !== undefined) forgetSlackRunReplied(meta.executionId);
+      return undefined;
     },
-    async onAgentExecutionFailed(context, outputContext, reason, reactionState) {
+    async onAgentExecutionFailed(context, outputContext, reason, reactionState, meta) {
       await applyBoundaryReactions(
         options.client,
         context,
@@ -655,23 +672,34 @@ export function createSlackTriggerProvider(options: {
         "failure",
         reactionState,
       );
-      await finishSlackAgentLifecycle(options.client, context, outputContext, "failure");
-      if (
-        reason === "stopped_by_user" ||
-        reason === "agent_interrupted" ||
-        missingAgentSession(reason)
-      )
-        return null;
-      await failWithNotice(
+      // Only the person stopping the run is a quiet end: they know already. Every other failure
+      // owes the thread one sentence, and the card's warning rows quote that same sentence.
+      const quiet = reason === "stopped_by_user" || missingAgentSession(reason);
+      const card = quiet
+        ? undefined
+        : await agentFailureCard(
+            reason,
+            context.target.organizationId,
+            options.billingUrlForOrganization ?? missingBillingUrl,
+            {
+              locale: context.target.locale,
+              ...(meta?.detail === undefined ? {} : { detail: meta.detail }),
+            },
+          );
+      await finishSlackAgentLifecycle(
         options.client,
-        context.target,
-        await agentFailureCard(
-          reason,
-          context.target.organizationId,
-          options.billingUrlForOrganization ?? missingBillingUrl,
-          { locale: context.target.locale },
-        ),
+        context,
+        outputContext,
+        "failure",
+        card?.summary,
       );
+      const executionId = meta?.executionId;
+      const answered = executionId !== undefined && slackRunReplied(executionId);
+      if (executionId !== undefined) forgetSlackRunReplied(executionId);
+      // A run that already answered and then lost its session ended well enough for the
+      // person: a second "I stopped" would only contradict the answer above it.
+      if (card === undefined || (reason === "agent_interrupted" && answered)) return null;
+      await failWithNotice(options.client, context.target, card);
       return null;
     },
     async checkReplyGuard({ execution }) {
@@ -1018,6 +1046,7 @@ async function finishSlackAgentLifecycle(
   context: SlackTriggerContext,
   outputContext: SlackOutputContext | undefined,
   kind: "success" | "failure",
+  failureReason?: string,
 ): Promise<void> {
   const target =
     slackAgentTarget(context, outputContext) ??
@@ -1032,7 +1061,7 @@ async function finishSlackAgentLifecycle(
     return;
   }
   try {
-    await finishSlackAgentRun(client, target, kind);
+    await finishSlackAgentRun(client, target, kind, failureReason);
   } catch (error) {
     reportFailure(
       error,

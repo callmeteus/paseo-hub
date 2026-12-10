@@ -784,6 +784,30 @@ describe("Slack agent surface", () => {
     assert.equal(reopened.find((chunk) => chunk.id === "send")?.status, "error");
   });
 
+  it("gives the warning row the reason the run ended (SUP-0053)", async () => {
+    const { client, calls } = surfaceClient();
+    const block = { display: "timeline" as const };
+    const launch = context(block);
+    const target = runTarget(block);
+    assert.equal(await beginSlackAgentRun(client, target), "agent");
+    await runTool(
+      client,
+      "slack.agent.stage",
+      { id: "caso", title: "Montando o caso a partir do chamado", status: "in_progress" },
+      launch,
+    );
+
+    const reason = "Minha sessão acabou antes de eu conseguir responder.";
+    await finishSlackAgentRun(client, target, "failure", reason);
+
+    const marked = calls
+      .filter((call) => call.method === "append")
+      .flatMap((call) => call.input.chunks ?? [])
+      .find((chunk) => chunk.id === "caso");
+    assert.equal(marked?.status, "error");
+    assert.equal(marked?.details, reason);
+  });
+
   it("closes the card from the beat before Slack's ten-minute limit", async () => {
     vi.useFakeTimers();
     try {

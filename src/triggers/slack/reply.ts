@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { OutputExecutor } from "../../execution-capabilities/outputs.js";
 import { reportFailure } from "../../failures/index.js";
 import type { SlackBotClient } from "./client.js";
-import { rememberSlackReply } from "./last-reply.js";
+import { noteSlackRunReplied, rememberSlackReply } from "./last-reply.js";
 import { SlackOutboundTextError, checkOutboundText, extractLocalAttachments } from "./outbound.js";
 
 const SlackReplyArgsSchema = z.object({ content: z.string().min(1) });
@@ -38,6 +38,8 @@ export function createSlackReplyExecutor(options: { client: SlackBotClient }): O
     if (!checked.ok) throw new SlackOutboundTextError(checked.reason);
     const { text, files } = extractLocalAttachments(args.content);
     await uploadAttachments(options.client, context, files);
+    // A reply that only carries files still answered the thread.
+    if (files.length > 0) noteSlackRunReplied(input.agentExecutionId);
     if (text.length === 0) return;
     const sent = await options.client.sendMessage({
       organizationId: context.organizationId,
@@ -46,6 +48,7 @@ export function createSlackReplyExecutor(options: { client: SlackBotClient }): O
       threadTs: context.threadTs,
       content: text,
     });
+    noteSlackRunReplied(input.agentExecutionId);
     // A client that does not report the timestamp leaves nothing to update later.
     const messageTs = sent?.ts;
     if (typeof messageTs !== "string" || messageTs.length === 0) return;

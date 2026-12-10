@@ -20,6 +20,8 @@ import {
 import type { SlackAgentOutcome } from "./agent-block.js";
 import { mcpPreflightReason } from "../../mcp/schema.js";
 import { isAcceptedTriggerProviderMatch } from "../index.js";
+import { noteSlackRunReplied, resetSlackRepliesForTests } from "./last-reply.js";
+import { outcomeReactionState } from "./outcome.js";
 
 describe("Slack Phase 1 trigger provider", () => {
   it("explains a monthly execution denial in the originating thread", async () => {
@@ -635,7 +637,138 @@ describe("Slack Phase 1 trigger provider", () => {
       match.outputContext,
       "agent_interrupted",
     );
-    assert.deepEqual(interrupted.messages, []);
+    // A session that ended on its own owes the thread a sentence, unlike one the person stopped.
+    assert.equal(interrupted.messages.length, 1);
+    assert.match(interrupted.messages[0]?.content ?? "", /session ended before I could answer/u);
+  });
+
+  describe("a run that ends without an answer", () => {
+    /** SUP-0053: the model's compaction hit the output limit, the daemon closed the session. */
+    const COMPACTION_ERROR = "Compaction summary reached the output token limit";
+
+    async function acceptedMatch() {
+      resetSlackRepliesForTests();
+      const database = createMemoryDatabase();
+      const { project, revision, store } = await createActiveProjectConfiguration(
+        database,
+        configuration(),
+        { organizationId: "org-1" },
+      );
+      const client = new RecordingSlackClient();
+      const provider = createSlackTriggerProvider({
+        configurationStoreForProject: () => store,
+        botUserIdForWorkspace: () => Promise.resolve("UBOT"),
+        client,
+      });
+      const match = (await provider.match(external(project.id, revision.id)))[0];
+      if (!isAcceptedTriggerProviderMatch(match)) throw new Error("expected accepted match");
+      return { provider, client, match };
+    }
+
+    it("posts a plain sentence with the daemon error collapsed when the session was lost", async () => {
+      const { provider, client, match } = await acceptedMatch();
+      await provider.onAgentExecutionFailed?.(
+        match.triggerContext,
+        match.outputContext,
+        "agent_interrupted",
+        undefined,
+        { executionId: "exec-sup-0053", detail: COMPACTION_ERROR },
+      );
+      assert.equal(client.messages.length, 1);
+      assert.equal(client.messages[0]?.threadTs, "1700000000.000001");
+      assert.equal(
+        client.messages[0]?.content,
+        "My session ended before I could answer. Mention me again in this thread and I'll start over.",
+      );
+      assert.equal(client.messages[0]?.content.includes("Compaction"), false);
+      assert.match(JSON.stringify(client.messages[0]?.blocks), /paseo_failure_details/);
+      assert.match(JSON.stringify(client.messages[0]?.blocks), /Compaction summary/);
+    });
+
+    it("stays quiet when the person stopped the run", async () => {
+      const { provider, client, match } = await acceptedMatch();
+      await provider.onAgentExecutionFailed?.(
+        match.triggerContext,
+        match.outputContext,
+        "stopped_by_user",
+        undefined,
+        { executionId: "exec-stopped" },
+      );
+      assert.deepEqual(client.messages, []);
+    });
+
+    it("does not contradict an answer already posted when the session is lost afterwards", async () => {
+      const { provider, client, match } = await acceptedMatch();
+      noteSlackRunReplied("exec-answered");
+      await provider.onAgentExecutionFailed?.(
+        match.triggerContext,
+        match.outputContext,
+        "agent_interrupted",
+        undefined,
+        { executionId: "exec-answered" },
+      );
+      assert.deepEqual(client.messages, []);
+    });
+
+    it("still reports a timeout after an answer, because the run did not finish", async () => {
+      const { provider, client, match } = await acceptedMatch();
+      noteSlackRunReplied("exec-late");
+      await provider.onAgentExecutionFailed?.(
+        match.triggerContext,
+        match.outputContext,
+        "idle_timeout",
+        undefined,
+        { executionId: "exec-late" },
+      );
+      assert.equal(client.messages.length, 1);
+    });
+
+    it("posts a notice when the run declared failed and never wrote to the thread", async () => {
+      const { provider, client, match } = await acceptedMatch();
+      await provider.onAgentExecutionCompleted?.(
+        match.triggerContext,
+        match.outputContext,
+        { status: "succeeded" },
+        outcomeReactionState("failed"),
+        { executionId: "exec-gave-up" },
+      );
+      assert.equal(client.messages.length, 1);
+      assert.match(client.messages[0]?.content ?? "", /could not finish this one/u);
+    });
+
+    it("adds nothing when the run declared failed after it already answered", async () => {
+      const { provider, client, match } = await acceptedMatch();
+      noteSlackRunReplied("exec-explained");
+      await provider.onAgentExecutionCompleted?.(
+        match.triggerContext,
+        match.outputContext,
+        { status: "succeeded" },
+        outcomeReactionState("failed"),
+        { executionId: "exec-explained" },
+      );
+      assert.deepEqual(client.messages, []);
+    });
+
+    it("adds nothing when a run ends quietly on purpose", async () => {
+      const { provider, client, match } = await acceptedMatch();
+      for (const outcome of ["resolved", "pending", "needs_human"] as const) {
+        await provider.onAgentExecutionCompleted?.(
+          match.triggerContext,
+          match.outputContext,
+          { status: "succeeded" },
+          outcomeReactionState(outcome),
+          { executionId: `exec-${outcome}` },
+        );
+      }
+      await provider.onAgentExecutionCompleted?.(
+        match.triggerContext,
+        match.outputContext,
+        { status: "succeeded" },
+        null,
+        { executionId: "exec-undeclared" },
+      );
+      assert.deepEqual(client.messages, []);
+    });
   });
 
   it("propagates a Slack failure notice without adding a reaction", async () => {
