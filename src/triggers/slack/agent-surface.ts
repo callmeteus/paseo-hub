@@ -290,6 +290,8 @@ interface ExecutionStream {
    * much longer, so the card needs its own clock.
    */
   rotateTimer: ReturnType<typeof setTimeout> | undefined;
+  /** When the first card of this execution opened, for the minutes on the placeholder row. */
+  firstOpenedAt: number | undefined;
   tasks: Map<string, TaskState>;
   /** Task ids the model set with slack.agent.stage. The mirror does not overwrite them. */
   explicitTaskIds: Set<string>;
@@ -1337,7 +1339,14 @@ async function rotateExpiredStreams(
   for (const stream of streamsFor(target)) {
     if (stream.ts === undefined || stream.openedAt === undefined) continue;
     if (clock() - stream.openedAt < STREAM_ROTATE_AFTER_MS) continue;
+    // A card with no open step has nothing to lose to Slack's limit and nothing to move.
+    const stillOpen = [...stream.tasks.values()].some(
+      (task) =>
+        task.id !== WORKING_ROW_ID && (task.status === "pending" || task.status === "in_progress"),
+    );
+    if (!stillOpen) continue;
     await closeStream(api, target, stream, "processing");
+    await deliver(api, book, target, stream, []);
   }
 }
 
@@ -1859,40 +1868,103 @@ async function deliver(
   chunks: SlackStreamChunk[],
 ): Promise<void> {
   await renewProcessing(api, book, target);
+  // A blank text chunk draws nothing, so it never counts as something to show.
+  let outgoing = chunks.filter(
+    (chunk) => chunk.type !== "markdown_text" || chunk.text.trim() !== "",
+  );
+  // A real row takes over from the placeholder, which closes as done.
+  const retired = retireWorkingRow(stream, outgoing);
+  if (retired !== undefined) outgoing = [retired, ...outgoing];
   const expired =
     stream.ts !== undefined &&
     stream.openedAt !== undefined &&
     clock() - stream.openedAt >= STREAM_ROTATE_AFTER_MS;
   if (expired) await closeStream(api, target, stream, "processing");
-  if (stream.ts === undefined) {
-    // A card opened for the first time carries the plan the thread already had, closed steps
-    // included. A rotation is the same card, so it only resends what is still running.
-    const firstOpen = stream.openedAt === undefined;
-    const started = await api.startAgentStream({
-      organizationId: target.organizationId,
-      teamId: target.teamId,
-      channelId: target.channelId,
-      threadTs: target.threadTs,
-      taskDisplayMode: stream.display,
-      chunks: openingChunks(stream, chunks, firstOpen),
-      ...recipients(target, book),
-    });
-    refuseOrThrow(started);
-    if (started.ts === undefined) throw new Error("Slack API stream timestamp missing");
-    stream.ts = started.ts;
-    stream.openedAt = clock();
-    armRotation(api, book, target, stream);
-    return;
-  }
-  refuseOrThrow(
-    await api.appendAgentStream({
+  if (stream.ts !== undefined) {
+    const appended = await api.appendAgentStream({
       organizationId: target.organizationId,
       teamId: target.teamId,
       channelId: target.channelId,
       streamTs: stream.ts,
-      chunks,
-    }),
-  );
+      chunks: outgoing,
+    });
+    if (appended.ok || appended.error !== "message_not_in_streaming_state") {
+      refuseOrThrow(appended);
+      return;
+    }
+    // Slack already ended this card (its own ten-minute limit), so the rows open on it move
+    // to a new one instead of being lost on a card nobody can append to.
+    stream.ts = undefined;
+  }
+  // A card opened for the first time carries the plan the thread already had, closed steps
+  // included. A rotation is the same card, so it only resends what is still running.
+  const firstOpen = stream.openedAt === undefined;
+  stream.tasks.delete(WORKING_ROW_ID);
+  let opening = openingChunks(stream, outgoing, firstOpen);
+  if (!firstOpen && !opening.some((chunk) => chunk.type === "task_update")) {
+    // Nothing is running and nothing new arrived: the execution is only waiting, and a new
+    // card would be empty. The next real output opens it.
+    if (outgoing.length === 0) return;
+    opening = [...opening, workingRow(stream, target.locale)];
+  }
+  const started = await api.startAgentStream({
+    organizationId: target.organizationId,
+    teamId: target.teamId,
+    channelId: target.channelId,
+    threadTs: target.threadTs,
+    taskDisplayMode: stream.display,
+    chunks: opening,
+    ...recipients(target, book),
+  });
+  refuseOrThrow(started);
+  if (started.ts === undefined) throw new Error("Slack API stream timestamp missing");
+  stream.ts = started.ts;
+  stream.openedAt = clock();
+  stream.firstOpenedAt ??= stream.openedAt;
+  armRotation(api, book, target, stream);
+}
+
+/** Id of the placeholder row a card carries when it has no other row to show. */
+const WORKING_ROW_ID = "hub-working";
+
+/**
+ * The row a rotated card shows when no step is running, so it is never empty.
+ *
+ * @param stream - The execution's stream
+ * @param locale - Locale of the run
+ * @returns The spinner row, also remembered so a close or a real row can end it
+ */
+function workingRow(stream: ExecutionStream, locale: string | undefined): SlackStreamChunk {
+  const minutes = Math.max(1, Math.floor((clock() - (stream.firstOpenedAt ?? clock())) / 60_000));
+  const english = locale?.toLowerCase().startsWith("en") === true;
+  const task: TaskState = {
+    id: WORKING_ROW_ID,
+    title: english ? `Working… · ${minutes} min` : `Trabalhando… · ${minutes} min`,
+    status: "in_progress",
+    details: undefined,
+  };
+  stream.tasks.set(task.id, task);
+  return taskChunk(task);
+}
+
+/**
+ * Closes the placeholder row as done once a real row is on its way to the card.
+ *
+ * @param stream - The execution's stream
+ * @param outgoing - Chunks about to be sent
+ * @returns The chunk that ends the placeholder, when there was one to end
+ */
+function retireWorkingRow(
+  stream: ExecutionStream,
+  outgoing: readonly SlackStreamChunk[],
+): SlackStreamChunk | undefined {
+  const working = stream.tasks.get(WORKING_ROW_ID);
+  if (working === undefined) return undefined;
+  if (!outgoing.some((chunk) => chunk.type === "task_update" && chunk.id !== WORKING_ROW_ID)) {
+    return undefined;
+  }
+  stream.tasks.delete(WORKING_ROW_ID);
+  return stream.ts === undefined ? undefined : taskChunk({ ...working, status: "complete" });
 }
 
 /**
@@ -1919,10 +1991,22 @@ function armRotation(
   const timer = setTimeout(() => {
     stream.rotateTimer = undefined;
     if (stream.ts === undefined || stream.ts !== openedTs) return;
+    // With no step open there is nothing a Slack timeout could turn into a warning, and a
+    // new card would have nothing to show. The card stays, and the next output replaces it
+    // if Slack ended it meanwhile.
+    const stillOpen = [...stream.tasks.values()].some(
+      (task) =>
+        task.id !== WORKING_ROW_ID && (task.status === "pending" || task.status === "in_progress"),
+    );
+    if (!stillOpen) return;
     const session = book.heartbeat === undefined ? "active" : "processing";
-    closeStream(api, target, stream, session).catch((error: unknown) => {
-      reportSlackFailure(error, "slack.agent.stream.rotate", target);
-    });
+    // The rows that go on are drawn again on the new card right away, with their real status,
+    // so the thread never shows a finished-looking card for work that is still running.
+    closeStream(api, target, stream, session)
+      .then(() => deliver(api, book, target, stream, []))
+      .catch((error: unknown) => {
+        reportSlackFailure(error, "slack.agent.stream.rotate", target);
+      });
   }, STREAM_ROTATE_AFTER_MS);
   // The timer must never be the only reason the process stays alive.
   timer.unref();
@@ -2256,6 +2340,7 @@ function executionStream(executionId: string, target: SlackAgentRunTarget): Exec
     ts: undefined,
     openedAt: undefined,
     rotateTimer: undefined,
+    firstOpenedAt: undefined,
     tasks: carriedTasks(carried),
     explicitTaskIds: new Set(carried?.explicitTaskIds),
     modelStaged: false,
