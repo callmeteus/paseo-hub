@@ -435,6 +435,7 @@ describe("generated public OpenAPI", () => {
       "/api/v1/daemons/revoke",
       "/api/v1/manual-runs",
       "/api/v1/projects",
+      "/api/v1/runs/retry",
       "/api/v1/setup-resources",
       "/api/v1/slack/channels",
       "/api/v1/slack/messages",
@@ -482,6 +483,10 @@ describe("generated public OpenAPI", () => {
       "/api/v1/manual-runs": [
         "runs:dispatch",
         ["200", "400", "401", "403", "404", "409", "500", "503"],
+      ],
+      "/api/v1/runs/retry": [
+        "runs:dispatch",
+        ["200", "400", "401", "403", "404", "409", "422", "500", "503"],
       ],
       "/api/v1/daemons/enrollment-tokens": ["daemons:enroll", ["201", "401", "403", "500", "503"]],
       "/api/v1/daemons/revoke": [
@@ -693,6 +698,13 @@ function successfulOperations(): PublicOperations {
         status: "issued",
         token: "a".repeat(43),
         expiresAt: new Date("2026-08-06T18:10:00.000Z"),
+      }),
+    retryRun: (_authorization, input) =>
+      Promise.resolve({
+        status: "retried",
+        deliveryId: input.deliveryId,
+        retryDeliveryId: `${input.deliveryId}-retry-1`,
+        providerEventReceiptId: "0d2b4f4e-8a1f-4d2c-9a53-2f2f3a9f0c11",
       }),
     revokeDaemon: (_authorization, input) =>
       Promise.resolve({ status: "revoked", daemonId: input.daemonId, slug: "runner-1" }),

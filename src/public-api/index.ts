@@ -16,6 +16,7 @@ import type {
   PublicAuthorization,
   PublicOperations,
   ReadSlackMessagesResult,
+  RetryRunResult,
   RevokeDaemonResult,
   ValidateConfigurationResult,
   ValidateTriggerResult,
@@ -24,6 +25,7 @@ import {
   DeletedTriggerSchema,
   DispatchedManualRunSchema,
   EnrollmentTokenSchema,
+  RetriedRunSchema,
   RevokedDaemonSchema,
   InstalledConfigurationSchema,
   InstalledTriggerSchema,
@@ -70,6 +72,7 @@ type PublicOperationResult =
   | ValidateConfigurationResult
   | InstallConfigurationResult
   | DispatchManualRunResult
+  | RetryRunResult
   | IssueEnrollmentTokenResult
   | RevokeDaemonResult;
 
@@ -358,6 +361,10 @@ function publicResultResponse(
     if (!isSlackMessagesResult(result)) throw new Error("invalid slack messages result");
     return slackMessagesResponse(requestId, result);
   }
+  if (definition.resultMapping === "run-retry") {
+    if (!isRetryRunResult(result)) throw new Error("invalid run retry operation result");
+    return retryRunResponse(requestId, result);
+  }
   if (definition.resultMapping === "daemon-revocation") {
     if (!isRevokeDaemonResult(result)) throw new Error("invalid daemon revocation result");
     return daemonRevocationResponse(requestId, result);
@@ -395,7 +402,12 @@ function readQuery(request: Request): Record<string, string> {
 function operationResponse(
   mapping: Exclude<
     PublicOperationDefinition["resultMapping"],
-    "triggers" | "slack-channels" | "slack-messages" | "daemon-revocation" | "trigger-deletion"
+    | "triggers"
+    | "slack-channels"
+    | "slack-messages"
+    | "daemon-revocation"
+    | "trigger-deletion"
+    | "run-retry"
   >,
   requestId: string,
   result: PublicOperationResult,
@@ -804,6 +816,73 @@ function isManualRunResult(result: PublicOperationResult): result is DispatchMan
 
 function isEnrollmentResult(result: PublicOperationResult): result is IssueEnrollmentTokenResult {
   return ["issued", "credential_revoked", "infrastructure_unavailable"].includes(result.status);
+}
+
+function isRetryRunResult(result: PublicOperationResult): result is RetryRunResult {
+  return [
+    "retried",
+    "receipt_not_found",
+    "unsupported_event",
+    "run_in_progress",
+    "already_succeeded",
+    "retry_dropped",
+    "infrastructure_unavailable",
+  ].includes(result.status);
+}
+
+function retryRunResponse(requestId: string, result: RetryRunResult): Response {
+  switch (result.status) {
+    case "retried":
+      return success(requestId, 200, RetriedRunSchema, {
+        deliveryId: result.deliveryId,
+        retryDeliveryId: result.retryDeliveryId,
+        providerEventReceiptId: result.providerEventReceiptId,
+        retried: true,
+      });
+    case "receipt_not_found":
+      return problem(
+        requestId,
+        404,
+        "receipt_not_found",
+        "Event not found",
+        "No stored event has that delivery id in the credential's organization.",
+      );
+    case "unsupported_event":
+      return problem(
+        requestId,
+        422,
+        "unsupported_event",
+        "Event cannot be replayed",
+        "Only a stored Slack message or mention can be retried.",
+      );
+    case "run_in_progress":
+      return problem(
+        requestId,
+        409,
+        "run_in_progress",
+        "Run in progress",
+        "A run for that event has not finished. Wait for it, or stop it first.",
+      );
+    case "already_succeeded":
+      return problem(
+        requestId,
+        409,
+        "already_succeeded",
+        "Run already succeeded",
+        "Send force: true to run it again anyway.",
+      );
+    case "retry_dropped":
+      return problem(
+        requestId,
+        422,
+        "retry_dropped",
+        "Retry was dropped",
+        `The triggers did not take the event again (${result.reason}).`,
+      );
+    case "infrastructure_unavailable":
+      return infrastructureProblem(requestId);
+  }
+  return assertNever(result);
 }
 
 function isRevokeDaemonResult(result: PublicOperationResult): result is RevokeDaemonResult {

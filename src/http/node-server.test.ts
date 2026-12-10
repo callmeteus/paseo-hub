@@ -255,6 +255,7 @@ describe("HTTP failure ownership", () => {
       validateConfiguration: failOperation,
       installConfiguration: failOperation,
       dispatchManualRun: failOperation,
+      retryRun: failOperation,
       issueEnrollmentToken: failOperation,
       revokeDaemon: failOperation,
       listSlackChannels: failOperation,
