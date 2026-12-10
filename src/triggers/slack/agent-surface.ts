@@ -1,7 +1,15 @@
 import { z } from "zod";
 import type { OutputExecutor, OutputToolDefinition } from "../../execution-capabilities/outputs.js";
 import { reportFailure } from "../../failures/index.js";
-import { formatElapsed, message } from "../../i18n/messages.js";
+import {
+  AUTO_PROGRESS_ROW_ID,
+  actionSummary,
+  actionTitle,
+  classifyAction,
+  isHubSurfaceTool,
+  sameAction,
+  type ActionKind,
+} from "./auto-progress.js";
 import { logger } from "../../logger.js";
 import {
   SlackAgentBlockSchema,
@@ -47,10 +55,6 @@ const SECTION_TEXT_LIMIT = 2_900;
 const PROCESSING_HEARTBEAT_MS = 60 * 1000;
 /** At most one automatic progress append per stream inside this window. */
 const AUTO_PROGRESS_MIN_INTERVAL_MS = 2_000;
-/** Automatic rows a card keeps. The oldest id is reused, so a long run stays short. */
-const AUTO_PROGRESS_ROWS = 10;
-/** A tool call open this long reads as a wait, not as work in progress. */
-const AUTO_PROGRESS_AWAITING_MS = 30_000;
 
 const RUN_FALLBACK_ERRORS = new Set(["missing_scope", "feature_disabled", "not_authorized"]);
 const TOOL_SOFT_ERRORS = new Set(["missing_scope", "feature_disabled", "not_agent_app"]);
@@ -218,6 +222,8 @@ interface ExecutionStream {
   tasks: Map<string, TaskState>;
   /** Task ids the model set with slack.agent.stage. The mirror does not overwrite them. */
   explicitTaskIds: Set<string>;
+  /** Set once the model published a stage in this execution. The Hub then draws no row itself. */
+  modelStaged: boolean;
   /** What this execution does with free assistant text, fixed when the stream is created. */
   assistantTextMode: SlackAgentAssistantText;
   /** Progress the Hub draws by itself from the agent stream. */
@@ -231,17 +237,29 @@ interface ExecutionStream {
 }
 
 /**
- * The row the Hub keeps for the step the agent is on, without waiting for the model.
+ * The single row the Hub keeps while the model has not published a stage of its own.
  *
- * One row per tool call, and the oldest id is reused after `AUTO_PROGRESS_ROWS`, so a run
- * with a hundred calls still has a short card. Chunks wait here for the rate limit instead
- * of one Slack call per stream item.
+ * The row names the kind of action the agent is on, grouping repeats, and carries no detail
+ * until it closes, when it gets the total once. A tool of the Hub's own surface never counts,
+ * and the row is closed, not removed, when the model publishes its first stage.
  */
 interface AutoProgress {
-  /** Next row number. The row id is it modulo `AUTO_PROGRESS_ROWS`. */
-  next: number;
-  /** The tool call still running, which the beat keeps refreshed. */
-  open: { callId: string; rowId: string; tool: string; since: number } | undefined;
+  /** Call ids already counted, so a repeated report of the same call is not another action. */
+  seen: Set<string>;
+  /** Every action counted so far. */
+  actions: number;
+  /** The latest kind of action and how many of that kind came in a row. */
+  latest: { action: ActionKind; run: number } | undefined;
+  /** Locale the row was drawn in. A close from another path keeps it, so the language never flips. */
+  locale: string | undefined;
+  /** When the first action started. */
+  since: number | undefined;
+  /** Whether any action reported a real failure. */
+  failed: boolean;
+  /** Whether the row is on the card and still open. */
+  open: boolean;
+  /** Set once the row closed. A call after that does not reopen it, so its detail is final. */
+  closed: boolean;
   pending: SlackStreamChunk[];
   timer: ReturnType<typeof setTimeout> | undefined;
   lastSentAt: number;
@@ -544,7 +562,11 @@ async function closeStoppedSlackSession(key: string): Promise<void> {
       stream.ts = undefined;
       if (!stopped.ok && !CLOSED_STREAM_ERRORS.has(stopped.error ?? "")) {
         logger.warn(
-          { provider: "slack", operation: "slack.agent.session.stop", error: stopped.error },
+          {
+            provider: "slack",
+            operation: "slack.agent.session.stop",
+            error: stopped.error,
+          },
           "Slack agent stream did not close after the person stopped the session",
         );
       }
@@ -558,7 +580,11 @@ async function closeStoppedSlackSession(key: string): Promise<void> {
     });
     if (!status.ok) {
       logger.warn(
-        { provider: "slack", operation: "slack.agent.session.stop", error: status.error },
+        {
+          provider: "slack",
+          operation: "slack.agent.session.stop",
+          error: status.error,
+        },
         "Slack agent session stayed in its previous state after the person stopped it",
       );
     }
@@ -578,7 +604,11 @@ async function notifySlackAgentSessionStopped(stop: SlackAgentSessionStop): Prom
   } catch (error) {
     reportFailure(
       error,
-      { operation: "slack.agent.session.stop", component: "triggers", provider: "slack" },
+      {
+        operation: "slack.agent.session.stop",
+        component: "triggers",
+        provider: "slack",
+      },
       { diagnostic: { teamId: stop.teamId, channelId: stop.channelId } },
     );
   }
@@ -596,11 +626,25 @@ export const slackStageTool: OutputToolDefinition = {
   inputSchema: {
     ...objectSchema,
     properties: {
-      id: { type: "string", minLength: 1, description: "Stable id for this stage." },
-      title: { type: "string", minLength: 1, description: "Stage title people will read." },
+      id: {
+        type: "string",
+        minLength: 1,
+        description: "Stable id for this stage.",
+      },
+      title: {
+        type: "string",
+        minLength: 1,
+        description: "Stage title people will read.",
+      },
       status: { type: "string", enum: ["pending", "in_progress", "complete"] },
-      details: { type: "string", description: "Optional detail under the stage." },
-      output: { type: "string", description: "Optional result text for the stage." },
+      details: {
+        type: "string",
+        description: "Optional detail under the stage.",
+      },
+      output: {
+        type: "string",
+        description: "Optional result text for the stage.",
+      },
       plan_title: {
         type: "string",
         minLength: 1,
@@ -618,8 +662,16 @@ export const slackToolTool: OutputToolDefinition = {
   inputSchema: {
     ...objectSchema,
     properties: {
-      id: { type: "string", minLength: 1, description: "Stable id for this action." },
-      title: { type: "string", minLength: 1, description: "What is happening, in plain language." },
+      id: {
+        type: "string",
+        minLength: 1,
+        description: "Stable id for this action.",
+      },
+      title: {
+        type: "string",
+        minLength: 1,
+        description: "What is happening, in plain language.",
+      },
       status: { type: "string", enum: ["in_progress", "complete", "error"] },
       details: { type: "string" },
       output: { type: "string" },
@@ -659,7 +711,11 @@ export const slackFinishTool: OutputToolDefinition = {
     ...objectSchema,
     properties: {
       session: { type: "string", enum: ["active", "suspended", "closed"] },
-      text: { type: "string", minLength: 1, description: "Optional final markdown." },
+      text: {
+        type: "string",
+        minLength: 1,
+        description: "Optional final markdown.",
+      },
       choices: {
         type: "array",
         minItems: 1,
@@ -720,7 +776,11 @@ export const slackPromptsTool: OutputToolDefinition = {
   inputSchema: {
     ...objectSchema,
     properties: {
-      title: { type: "string", minLength: 1, description: "Optional title of the prompt list." },
+      title: {
+        type: "string",
+        minLength: 1,
+        description: "Optional title of the prompt list.",
+      },
       items: {
         type: "array",
         minItems: 1,
@@ -800,7 +860,9 @@ export function slackAgentOutputAvailable(outputContext: unknown): boolean {
 export function createSlackAgentExecutor(
   client: SlackBotClient,
   type: SlackAgentOutputType,
-  options: { recordOutcome: (executionId: string, outcome: SlackAgentOutcome) => Promise<void> },
+  options: {
+    recordOutcome: (executionId: string, outcome: SlackAgentOutcome) => Promise<void>;
+  },
 ): OutputExecutor {
   return async function executeSlackAgent(input) {
     const context = ToolContextSchema.parse(input.outputContext);
@@ -883,6 +945,9 @@ async function publishStage(
 ): Promise<void> {
   const stream = executionStream(executionId, target);
   stream.explicitTaskIds.add(args.id);
+  stream.modelStaged = true;
+  // The model's stage takes over from the automatic row, which closes as done.
+  closeAutoRow(api, book, target, stream);
   if (args.plan_title !== undefined && stream.display === "plan")
     stream.planTitle = args.plan_title;
   const task = rememberTask(stream, {
@@ -978,11 +1043,12 @@ export async function projectSlackAgentTimeline(input: {
 }
 
 /**
- * Draws one tool call on the card, so the thread moves while the model works.
+ * Counts one tool call on the automatic row, so the thread moves while the model works.
  *
- * The row is the tool name and how long it has been running. Arguments never leave the
- * machine, so nothing an argument carries can reach the channel. A call the model also staged
- * keeps its own row: this one has a `hub:` id and never touches it.
+ * The row is a readable sentence for the kind of action, never a tool name or an argument.
+ * A tool of the Hub's own surface is skipped, and so is every call once the model published
+ * a stage, because the model's stages are the card then. Only a call that reports a failure
+ * turns the row into a warning.
  *
  * @param api - Agent surface calls of the workspace bot
  * @param book - The thread book
@@ -1001,34 +1067,59 @@ async function projectToolCall(
   const callId = typeof item["callId"] === "string" ? item["callId"] : undefined;
   const name = typeof item["name"] === "string" ? item["name"].trim() : "";
   if (callId === undefined || name.length === 0) return;
+  if (isHubSurfaceTool(name)) return;
   const stream = executionStream(executionId, target);
-  const status = slackToolStatus(item["status"]);
+  if (stream.modelStaged || stream.progress.closed) return;
   const progress = stream.progress;
-  if (status === "in_progress") {
-    // A new call takes the next row. A repeat of the open one only refreshes that row,
-    // because the daemon may send the same call more than once.
-    if (progress.open?.callId !== callId) {
-      const rowId = `hub:${String(progress.next % AUTO_PROGRESS_ROWS)}`;
-      progress.next += 1;
-      progress.open = { callId, rowId, tool: readableToolName(name), since: clock() };
-    }
-    enqueueProgress(
-      api,
-      book,
-      target,
-      stream,
-      progressChunk(stream, target, progress.open, "in_progress"),
-    );
+  const status = slackToolStatus(item["status"]);
+  if (status === "error") progress.failed = true;
+  if (progress.seen.has(callId)) {
+    // A failure that arrives after the call started still has to reach the row.
+    if (status === "error" && progress.open)
+      enqueueAutoRow(api, book, target, stream, "in_progress");
     return;
   }
-  const open = progress.open;
-  if (open?.callId !== callId) return;
-  progress.open = undefined;
-  enqueueProgress(api, book, target, stream, progressChunk(stream, target, open, status));
+  progress.seen.add(callId);
+  progress.actions += 1;
+  progress.since ??= clock();
+  progress.locale = target.locale;
+  const action = classifyAction(name);
+  const run =
+    progress.latest !== undefined && sameAction(progress.latest.action, action)
+      ? progress.latest.run + 1
+      : 1;
+  progress.latest = { action, run };
+  progress.open = true;
+  enqueueAutoRow(api, book, target, stream, "in_progress");
 }
 
 /**
- * Marks the open step done and sends whatever the rate limit was holding.
+ * Closes the automatic row, when the card ends or the model takes over with its own stage.
+ *
+ * The row ends as done even when the Hub is the one closing it, because only a tool that
+ * reported a failure is a failure. A rotation keeps it open, since the run goes on.
+ *
+ * @param api - Agent surface calls of the workspace bot
+ * @param book - The thread book
+ * @param target - Channel and thread of the run
+ * @param stream - The execution's stream
+ * @returns Nothing
+ */
+function closeAutoRow(
+  api: SlackAgentApi,
+  book: ThreadBook,
+  target: SlackAgentRunTarget,
+  stream: ExecutionStream,
+): void {
+  const progress = stream.progress;
+  if (!progress.open) return;
+  progress.open = false;
+  progress.closed = true;
+  enqueueAutoRow(api, book, target, stream, progress.failed ? "error" : "complete");
+}
+
+/**
+ * Marks the open row done and sends whatever the rate limit was holding.
  *
  * @param api - Agent surface calls of the workspace bot
  * @param book - The thread book
@@ -1045,64 +1136,49 @@ async function settleOpenStep(
   session: SlackAgentSessionStatus,
 ): Promise<void> {
   if (stream === undefined) return;
-  closeOpenStep(api, book, target, stream, session);
+  // A rotation keeps the row open because the run continues on the next card.
+  if (session !== "processing") closeAutoRow(api, book, target, stream);
   // The rows the rate limit was holding belong on the card this call is about to close.
   await flushProgress(api, book, target, stream);
 }
 
 /**
- * Marks the step that was still running as done when the card closes.
+ * Builds the automatic row and queues it behind the rate limit.
  *
- * A rotation keeps it open because the run continues on the next card, and a step that
- * failed keeps its error instead of turning into a success.
+ * Everything is derived again from the totals, never appended to what an earlier update said.
+ * The detail is only set when the row is no longer in progress, so one row never sends two
+ * details that a client could join together.
  *
  * @param api - Agent surface calls of the workspace bot
  * @param book - The thread book
  * @param target - Channel and thread of the run
  * @param stream - The execution's stream
- * @param session - Session the card closes with
+ * @param status - Whether the row is running, done, or failed
  * @returns Nothing
  */
-function closeOpenStep(
+function enqueueAutoRow(
   api: SlackAgentApi,
   book: ThreadBook,
   target: SlackAgentRunTarget,
   stream: ExecutionStream,
-  session: SlackAgentSessionStatus,
-): void {
-  const open = stream.progress.open;
-  if (session === "processing" || open === undefined) return;
-  stream.progress.open = undefined;
-  if (stream.tasks.get(open.rowId)?.status === "error") return;
-  enqueueProgress(api, book, target, stream, progressChunk(stream, target, open, "complete"));
-}
-
-/**
- * The card row for one tool call, in the trigger's locale.
- *
- * @param target - Channel and thread of the run
- * @param progress - The call the row belongs to
- * @param status - Whether the call is running, done, or failed
- * @returns The `task_update` chunk
- */
-function progressChunk(
-  stream: ExecutionStream,
-  target: SlackAgentRunTarget,
-  progress: { rowId: string; tool: string; since: number },
   status: SlackStreamTaskStatus,
-): SlackStreamChunk {
-  const elapsed = Math.max(0, clock() - progress.since);
+): void {
+  const progress = stream.progress;
+  const latest = progress.latest;
+  if (latest === undefined) return;
   const details =
-    status === "in_progress" && elapsed >= AUTO_PROGRESS_AWAITING_MS
-      ? message(target.locale, "progress.awaiting", {
-          duration: formatElapsed(target.locale, elapsed),
-        })
-      : formatElapsed(target.locale, elapsed);
-  // Kept on the stream like any other task, so a rotation resends it and a later run of
-  // this thread carries the step forward.
-  return taskChunk(
-    rememberTask(stream, { id: progress.rowId, title: progress.tool, status, details }),
-  );
+    status === "in_progress"
+      ? undefined
+      : actionSummary(progress.locale, progress.actions, clock() - (progress.since ?? clock()));
+  // Built whole and stored over the old row, so nothing of an earlier update survives in it.
+  const task: TaskState = {
+    id: AUTO_PROGRESS_ROW_ID,
+    title: actionTitle(progress.locale, latest.action, latest.run),
+    status,
+    details,
+  };
+  stream.tasks.set(task.id, task);
+  enqueueProgress(api, book, target, stream, taskChunk(task));
 }
 
 /**
@@ -1187,32 +1263,6 @@ async function rotateExpiredStreams(
     if (clock() - stream.openedAt < STREAM_ROTATE_AFTER_MS) continue;
     await closeStream(api, target, stream, "processing");
   }
-}
-
-/**
- * Refreshes the running row with the time it has been open.
- *
- * @param api - Agent surface calls of the workspace bot
- * @param book - The thread book
- * @param target - Channel and thread of the run
- * @returns Nothing
- */
-function refreshProgress(api: SlackAgentApi, book: ThreadBook, target: SlackAgentRunTarget): void {
-  for (const stream of streamsFor(target)) {
-    const open = stream.progress.open;
-    if (open === undefined) continue;
-    enqueueProgress(api, book, target, stream, progressChunk(stream, target, open, "in_progress"));
-  }
-}
-
-/**
- * The tool name a person reads. The MCP prefix a daemon adds is dropped.
- *
- * @param name - Tool name as the agent called it
- * @returns The name without `mcp__server__`
- */
-function readableToolName(name: string): string {
-  return name.replace(/^mcp__[^_]+__/u, "");
 }
 
 /**
@@ -1586,7 +1636,9 @@ async function closeModelStream(
         content: joinAssistantText(owed, fallback),
         ...(blocks === undefined
           ? {}
-          : { blocks: body.length === 0 ? blocks : [...slackTextBlocks(body), ...blocks] }),
+          : {
+              blocks: body.length === 0 ? blocks : [...slackTextBlocks(body), ...blocks],
+            }),
       });
     }
     await setSession(api, target, session);
@@ -1655,7 +1707,10 @@ function slackTextBlocks(text: string): Record<string, unknown>[] {
   while (rest.length > SECTION_TEXT_LIMIT) {
     const boundary = rest.lastIndexOf("\n", SECTION_TEXT_LIMIT);
     const end = boundary > 0 ? boundary : SECTION_TEXT_LIMIT;
-    blocks.push({ type: "section", text: { type: "mrkdwn", text: rest.slice(0, end) } });
+    blocks.push({
+      type: "section",
+      text: { type: "mrkdwn", text: rest.slice(0, end) },
+    });
     rest = rest.slice(end).replace(/^\n+/u, "");
   }
   if (rest.length > 0) {
@@ -1841,7 +1896,6 @@ function startProcessingHeartbeat(
 ): void {
   stopProcessingHeartbeat(book);
   const beat = setInterval(() => {
-    refreshProgress(api, book, target);
     rotateExpiredStreams(api, book, target).catch((error: unknown) => {
       reportSlackFailure(error, "slack.agent.stream.rotate", target);
     });
@@ -1901,7 +1955,10 @@ async function markInProgressFailed(
   target: SlackAgentRunTarget,
   stream: ExecutionStream,
 ): Promise<void> {
-  const failing = [...stream.tasks.values()].filter((task) => task.status === "in_progress");
+  // The Hub's own row ends as done: the run dying is not a failure of that step.
+  const failing = [...stream.tasks.values()].filter(
+    (task) => task.status === "in_progress" && task.id !== AUTO_PROGRESS_ROW_ID,
+  );
   if (failing.length === 0) return;
   for (const task of failing) {
     task.status = "error";
@@ -2044,8 +2101,21 @@ function executionStream(executionId: string, target: SlackAgentRunTarget): Exec
     openedAt: undefined,
     tasks: carriedTasks(carried),
     explicitTaskIds: new Set(carried?.explicitTaskIds),
+    modelStaged: false,
     assistantTextMode: target.block.assistant_text ?? "all",
-    progress: { next: 0, open: undefined, pending: [], timer: undefined, lastSentAt: 0 },
+    progress: {
+      seen: new Set(),
+      actions: 0,
+      latest: undefined,
+      locale: undefined,
+      since: undefined,
+      failed: false,
+      open: false,
+      closed: false,
+      pending: [],
+      timer: undefined,
+      lastSentAt: 0,
+    },
     assistantText: new Map(),
     lastAssistantMessageId: undefined,
     finalAssistantSent: false,

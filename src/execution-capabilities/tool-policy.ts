@@ -5,8 +5,7 @@ import {
   type AllowedOutput,
   type OutputExecutorRegistry,
 } from "./outputs.js";
-
-const HUB_MCP_SERVER = "hub";
+import { HUB_MCP_SERVER } from "./hub-server.js";
 
 export function executionToolPolicy(input: {
   allowOutputs: readonly AllowedOutput[];
