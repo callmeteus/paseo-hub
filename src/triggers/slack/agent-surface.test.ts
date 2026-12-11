@@ -308,6 +308,52 @@ describe("Slack agent surface", () => {
     assert.equal(calls.filter((call) => call.method === "start").length, 1);
   });
 
+  it("opens no repeated card in 30 minutes when a step is done and nothing is open", async () => {
+    let now = 1_000_000;
+    setSlackAgentClockForTests(() => now);
+    const { client, calls } = surfaceClient();
+    assert.equal(await beginSlackAgentRun(client, runTarget({ display: "plan" })), "agent");
+    const done = { id: "fix", title: "Correção no programa", status: "complete" };
+    await runTool(client, "slack.agent.stage", done);
+    // The model keeps sending the same finished row while it works, and each minute the
+    // clock passes the eight-minute limit of the card the row is on.
+    for (let minute = 1; minute <= 30; minute += 1) {
+      now += MINUTE;
+      await runTool(client, "slack.agent.stage", done);
+    }
+    const cards = calls.filter((call) => call.method === "start");
+    assert.equal(cards.length, 1);
+    const repeats = calls
+      .filter((call) => call.method === "start" || call.method === "append")
+      .flatMap((call) => call.input.chunks ?? [])
+      .filter((chunk) => chunk.type === "task_update" && chunk.id === "fix");
+    assert.equal(repeats.length, 1);
+  });
+
+  it("does not carry a finished row to the new card, only the rows still open", async () => {
+    let now = 1_000_000;
+    setSlackAgentClockForTests(() => now);
+    const { client, calls } = surfaceClient();
+    assert.equal(await beginSlackAgentRun(client, runTarget({ display: "plan" })), "agent");
+    const stage = (id: string, title: string, status: string) =>
+      runTool(client, "slack.agent.stage", { id, title, status });
+    await stage("fix", "Correção no programa", "complete");
+    await stage("prod", "Produção", "in_progress");
+    now += 9 * MINUTE;
+    // The finished row arrives again after the limit: it must not open a card by itself, and
+    // it must not ride along on the card the open row needs.
+    await stage("fix", "Correção no programa", "complete");
+    await stage("prod", "Produção", "in_progress");
+    const cards = calls.filter((call) => call.method === "start");
+    assert.equal(cards.length, 2);
+    assert.deepEqual(
+      (cards[1]?.input.chunks ?? [])
+        .filter((chunk) => chunk.type === "task_update")
+        .map((chunk) => [chunk.id, chunk.status]),
+      [["prod", "in_progress"]],
+    );
+  });
+
   it("moves the open rows to a new card when Slack already ended the old one", async () => {
     let ended = false;
     const { client, calls } = surfaceClient({

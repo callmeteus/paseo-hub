@@ -359,7 +359,9 @@ const ReactStepSchema = z
     id: z.string().min(1),
     react: z
       .object({
-        outcome: z.enum(["resolved", "pending", "needs_human", "failed"]),
+        outcome: z.enum(["resolved", "pending", "needs_human", "failed"]).optional(),
+        /** Clears the working and failure marks instead of adding one. Exclusive with `outcome`. */
+        clear: z.literal(true).optional(),
         /** Emoji name per outcome. The outcome this step stands for has to be here. */
         on_outcome: z.partialRecord(
           z.enum(["resolved", "pending", "needs_human", "failed"]),
@@ -368,7 +370,15 @@ const ReactStepSchema = z
       })
       .strict()
       .superRefine((reaction, context) => {
+        if ((reaction.outcome === undefined) === (reaction.clear === undefined)) {
+          context.addIssue({
+            code: "custom",
+            message: "A react step names either outcome or clear: true, not both and not neither.",
+          });
+          return;
+        }
         // A step whose own outcome has no emoji would run and change nothing.
+        if (reaction.outcome === undefined) return;
         if (reaction.on_outcome[reaction.outcome] !== undefined) return;
         context.addIssue({
           code: "custom",
@@ -533,7 +543,8 @@ export interface CompiledStep {
   /** Set when Hub applies one outcome reaction itself. */
   react?:
     | {
-        outcome: "resolved" | "pending" | "needs_human" | "failed";
+        outcome?: "resolved" | "pending" | "needs_human" | "failed" | undefined;
+        clear?: true | undefined;
         onOutcome: Readonly<Record<string, string>>;
       }
     | undefined;
@@ -772,7 +783,8 @@ const CompiledStepSchema: z.ZodType<CompiledStep> = z
       .optional(),
     react: z
       .object({
-        outcome: z.enum(["resolved", "pending", "needs_human", "failed"]),
+        outcome: z.enum(["resolved", "pending", "needs_human", "failed"]).optional(),
+        clear: z.literal(true).optional(),
         onOutcome: z.record(z.string().min(1), z.string().min(1)),
       })
       .strict()
@@ -1044,7 +1056,8 @@ function compilePassiveStep(
     return {
       ...passive,
       react: {
-        outcome: step.react.outcome,
+        ...(step.react.outcome === undefined ? {} : { outcome: step.react.outcome }),
+        ...(step.react.clear === undefined ? {} : { clear: true as const }),
         onOutcome: step.react.on_outcome,
       },
     };

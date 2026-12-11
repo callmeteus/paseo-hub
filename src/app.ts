@@ -273,12 +273,16 @@ export function createHubApplication(options: HubRuntimeOptions): HubApplication
     },
     reactSlackMessage: async (
       outputContext: unknown,
-      reaction: { outcome: string; marks: Readonly<Record<string, string>> },
+      reaction: { outcome?: string; clear?: true; marks: Readonly<Record<string, string>> },
     ) => {
       await outputRegistry.execute({
         agentExecutionId: "workflow-reaction",
         toolType: "slack.outcome_reaction",
-        args: { outcome: reaction.outcome, marks: reaction.marks },
+        args: {
+          ...(reaction.outcome === undefined ? {} : { outcome: reaction.outcome }),
+          ...(reaction.clear === true ? { clear: true } : {}),
+          marks: reaction.marks,
+        },
         outputContext,
       });
     },

@@ -122,7 +122,11 @@ export interface DurableWorkflowEngineOptions {
    */
   reactSlackMessage?: (
     outputContext: unknown,
-    reaction: { outcome: SlackAgentOutcome; marks: Readonly<Record<string, string>> },
+    reaction: {
+      outcome?: SlackAgentOutcome;
+      clear?: true;
+      marks: Readonly<Record<string, string>>;
+    },
   ) => Promise<void>;
   /**
    * Stops runs still working in the conversation a matching event belongs to.
@@ -626,7 +630,8 @@ export class DurableWorkflowEngine {
     }
     try {
       await apply(run.outputContext, {
-        outcome: reaction.outcome,
+        ...(reaction.outcome === undefined ? {} : { outcome: reaction.outcome }),
+        ...(reaction.clear === true ? { clear: true as const } : {}),
         marks: reaction.onOutcome,
       });
       await database.succeedWorkflowStep(run.id, step.id, { reacted: true }, this.now());

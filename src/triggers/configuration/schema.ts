@@ -384,7 +384,13 @@ export const ReactReactionSchema = z
     id: z.string().regex(IDENTIFIER).optional(),
     react: z
       .object({
-        outcome: z.enum(["resolved", "pending", "needs_human", "failed"]),
+        /** The outcome whose emoji this step leaves. Exclusive with `clear`. */
+        outcome: z.enum(["resolved", "pending", "needs_human", "failed"]).optional(),
+        /**
+         * Takes the working eyes and every non-check mark in `on_outcome` off the message
+         * and adds nothing. Exclusive with `outcome`.
+         */
+        clear: z.literal(true).optional(),
         /** Emoji name per outcome, the same map a Slack agent block uses. */
         on_outcome: z.partialRecord(
           z.enum(["resolved", "pending", "needs_human", "failed"]),
@@ -393,7 +399,15 @@ export const ReactReactionSchema = z
       })
       .strict()
       .superRefine((reaction, context) => {
+        if ((reaction.outcome === undefined) === (reaction.clear === undefined)) {
+          context.addIssue({
+            code: "custom",
+            message: "A react step names either outcome or clear: true, not both and not neither.",
+          });
+          return;
+        }
         // A step whose own outcome has no emoji would run and change nothing.
+        if (reaction.outcome === undefined) return;
         if (reaction.on_outcome[reaction.outcome] !== undefined) return;
         context.addIssue({
           code: "custom",
