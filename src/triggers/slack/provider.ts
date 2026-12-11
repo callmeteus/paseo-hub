@@ -26,6 +26,7 @@ import {
   beginSlackAgentRun,
   finishSlackAgentRun,
   slackAgentRunFellBack,
+  slackRunDrewCard,
   slackAgentTargetFromOpenBook,
   type SlackAgentRunTarget,
 } from "./agent-surface.js";
@@ -42,9 +43,19 @@ import {
   readSlackPromptBody,
 } from "./match.js";
 import { declaredOutcome, closingOutcome } from "./outcome.js";
-import { forgetSlackRunReplied, slackRunReplied } from "./last-reply.js";
+import {
+  forgetSlackRunReacted,
+  forgetSlackRunReplied,
+  slackRunReacted,
+  slackRunReplied,
+} from "./last-reply.js";
 import { message as catalogMessage } from "../../i18n/messages.js";
-import { addReactionOnce, clearReactionMarks, closingMarksToClear } from "./react.js";
+import {
+  addReactionOnce,
+  clearReactionMarks,
+  closingMarksToClear,
+  removeReactionIfPresent,
+} from "./react.js";
 import { defaultInputs, matchesInputFilters, parseInvocation } from "../invocation.js";
 
 const ReplyGuardContextSchema = z.object({
@@ -646,7 +657,23 @@ export function createSlackTriggerProvider(options: {
       }
     },
     async onAgentExecutionCompleted(context, outputContext, _result, reactionState, meta) {
-      await applyBoundaryReactions(options.client, context, outputContext, "finish", reactionState);
+      // A run that looked at the message and decided it was not for it (a classifier that ends
+      // in silence, a follow-up with nothing to add) has no result to mark. Without this, the
+      // "declared nothing" default would put the pending mark on the thread root, over whatever
+      // another trigger just cleared or whatever an earlier run left there.
+      const silent =
+        meta?.executionId !== undefined &&
+        declaredOutcome(reactionState) === undefined &&
+        !slackRunReplied(meta.executionId) &&
+        !slackRunReacted(meta.executionId) &&
+        !slackRunDrewCard(meta.executionId);
+      await applyBoundaryReactions(
+        options.client,
+        context,
+        outputContext,
+        silent ? "silent" : "finish",
+        reactionState,
+      );
       await finishSlackAgentLifecycle(options.client, context, outputContext, "success");
       // A run that declared `failed` and never wrote to the thread would end in silence: the
       // reaction alone does not tell the person why. Any message, even an unhelpful one, means
@@ -661,7 +688,10 @@ export function createSlackTriggerProvider(options: {
           details: "",
         });
       }
-      if (meta?.executionId !== undefined) forgetSlackRunReplied(meta.executionId);
+      if (meta?.executionId !== undefined) {
+        forgetSlackRunReplied(meta.executionId);
+        forgetSlackRunReacted(meta.executionId);
+      }
       return undefined;
     },
     async onAgentExecutionFailed(context, outputContext, reason, reactionState, meta) {
@@ -983,7 +1013,7 @@ async function applyLifecycleReactions(
   client: SlackBotClient,
   context: SlackTriggerContext,
   outputContext: SlackOutputContext | undefined,
-  phase: "start" | "finish" | "failure",
+  phase: "start" | "finish" | "failure" | "silent",
   reactionState: TriggerProviderReactionState | undefined,
 ): Promise<void> {
   const block = outputContext?.slackAgent ?? context.target.slackAgent;
@@ -1002,6 +1032,15 @@ async function applyLifecycleReactions(
     if (reactions.on_start === undefined) return;
     for (const messageTs of timestamps) {
       await addReactionOnce(client, { ...base, messageTs, name: reactions.on_start });
+    }
+    return;
+  }
+  if (phase === "silent") {
+    // Nothing happened, so no result mark lands. The only thing to undo is the working mark
+    // this run's own start put there.
+    if (reactions.on_start === undefined) return;
+    for (const messageTs of timestamps) {
+      await removeReactionIfPresent(client, { ...base, messageTs, name: reactions.on_start });
     }
     return;
   }
@@ -1027,7 +1066,7 @@ async function applyBoundaryReactions(
   client: SlackBotClient,
   context: SlackTriggerContext,
   outputContext: SlackOutputContext | undefined,
-  phase: "finish" | "failure",
+  phase: "finish" | "failure" | "silent",
   reactionState: TriggerProviderReactionState | undefined,
 ): Promise<void> {
   try {
