@@ -61,6 +61,30 @@ export function forgetSlackReplies(threadKey: string): void {
 export function resetSlackRepliesForTests(): void {
   replies.clear();
   repliedExecutions.clear();
+  reactedExecutions.clear();
+}
+
+/**
+ * Executions that put a reaction on a message.
+ *
+ * Together with the replies, it tells a run that did something in the thread from one that
+ * looked at the message and decided it was not for it.
+ */
+const reactedExecutions = new Set<string>();
+
+/** Records that this execution reacted to a message. */
+export function noteSlackRunReacted(executionId: string): void {
+  reactedExecutions.add(executionId);
+}
+
+/** Whether this execution reacted to a message. */
+export function slackRunReacted(executionId: string): boolean {
+  return reactedExecutions.has(executionId);
+}
+
+/** Drops the reaction record once the run is closed. */
+export function forgetSlackRunReacted(executionId: string): void {
+  reactedExecutions.delete(executionId);
 }
 
 /**

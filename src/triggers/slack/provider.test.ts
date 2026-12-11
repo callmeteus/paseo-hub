@@ -20,7 +20,11 @@ import {
 import type { SlackAgentOutcome } from "./agent-block.js";
 import { mcpPreflightReason } from "../../mcp/schema.js";
 import { isAcceptedTriggerProviderMatch } from "../index.js";
-import { noteSlackRunReplied, resetSlackRepliesForTests } from "./last-reply.js";
+import {
+  noteSlackRunReacted,
+  noteSlackRunReplied,
+  resetSlackRepliesForTests,
+} from "./last-reply.js";
 import { outcomeReactionState } from "./outcome.js";
 
 describe("Slack Phase 1 trigger provider", () => {
@@ -1727,6 +1731,64 @@ describe("Slack Phase 1 trigger provider", () => {
       "org-1:T1:remove:check",
       "org-1:T1:add:hourglass_flowing_sand",
     ]);
+  });
+
+  it("puts no result mark on a run that did nothing in the thread", async () => {
+    resetSlackRepliesForTests();
+    const provider = await providerWithReactions({
+      on_outcome: { resolved: "white_check_mark", pending: "hourglass_flowing_sand" },
+    });
+    // A classifier or a follow-up that read the message, decided it was not for it, and
+    // ended: no reply, no reaction, no card, and nothing declared.
+    await provider.provider.onAgentExecutionCompleted?.(
+      provider.triggerContext,
+      provider.outputContext,
+      { status: "succeeded" },
+      undefined,
+      { executionId: "silent-run" },
+    );
+
+    // The pending mark would land on the thread root over what another trigger just cleared.
+    assert.deepEqual(provider.client.reactions, []);
+  });
+
+  it("takes only its own working mark off a run that did nothing", async () => {
+    resetSlackRepliesForTests();
+    const provider = await providerWithReactions({
+      on_start: "eyes",
+      on_outcome: { resolved: "white_check_mark", pending: "hourglass_flowing_sand" },
+    });
+    await provider.provider.onAgentExecutionStarted?.(
+      provider.triggerContext,
+      provider.outputContext,
+    );
+    await provider.provider.onAgentExecutionCompleted?.(
+      provider.triggerContext,
+      provider.outputContext,
+      { status: "succeeded" },
+      undefined,
+      { executionId: "silent-run-2" },
+    );
+
+    assert.deepEqual(provider.client.reactions, ["org-1:T1:add:eyes", "org-1:T1:remove:eyes"]);
+  });
+
+  it("still marks a run pending when it replied or reacted without declaring", async () => {
+    for (const act of [noteSlackRunReplied, noteSlackRunReacted]) {
+      resetSlackRepliesForTests();
+      const provider = await providerWithReactions({
+        on_outcome: { resolved: "white_check_mark", pending: "hourglass_flowing_sand" },
+      });
+      act("active-run");
+      await provider.provider.onAgentExecutionCompleted?.(
+        provider.triggerContext,
+        provider.outputContext,
+        { status: "succeeded" },
+        undefined,
+        { executionId: "active-run" },
+      );
+      assert.ok(provider.client.reactions.includes("org-1:T1:add:hourglass_flowing_sand"));
+    }
   });
 
   it("keeps a declared pending run pending even when the execution succeeded", async () => {

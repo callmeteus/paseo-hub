@@ -357,6 +357,16 @@ interface AutoProgress {
 
 const threads = new Map<string, ThreadBook>();
 const streams = new Map<string, ExecutionStream>();
+
+/**
+ * Whether this execution drew a card in its thread.
+ *
+ * @param executionId - Execution to ask about
+ * @returns True once a card of the execution opened
+ */
+export function slackRunDrewCard(executionId: string): boolean {
+  return streams.get(executionId)?.firstOpenedAt !== undefined;
+}
 const stoppedThreads = new Set<string>();
 let boundClient: SlackBotClient | undefined;
 let clock: () => number = () => Date.now();

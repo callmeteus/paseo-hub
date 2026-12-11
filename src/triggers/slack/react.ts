@@ -4,6 +4,7 @@ import type {
   OutputExecutor,
   OutputToolDefinition,
 } from "../../execution-capabilities/outputs.js";
+import { noteSlackRunReacted } from "./last-reply.js";
 import { SlackAgentOutcomeSchema, type SlackAgentOutcome } from "./agent-block.js";
 
 const SlackEmojiNameSchema = z
@@ -90,6 +91,7 @@ export function createSlackReactExecutor(options: {
       messageTs: reactionMessageTs(args.ts, context),
     };
     await options.client.addReaction({ ...target, name: args.name });
+    noteSlackRunReacted(input.agentExecutionId);
     if (!DONE_REACTION_NAMES.has(args.name)) return;
     try {
       await options.client.removeReaction({ ...target, name: "eyes" });
