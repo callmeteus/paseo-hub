@@ -227,6 +227,91 @@ describe("Slack react output", () => {
     assert.equal(removed.has("hourglass_flowing_sand"), false);
   });
 
+  it("swaps the working eyes for the failure mark when the run failed", async () => {
+    const client = new RecordingSlackClient();
+    const execute = createSlackOutcomeReactionExecutor({ client });
+
+    await execute({
+      agentExecutionId: "workflow-reaction",
+      toolType: "slack.outcome_reaction",
+      args: { outcome: "failed", marks: { resolved: "white_check_mark", failed: "x" } },
+      outputContext: slackContext(),
+    });
+
+    assert.deepEqual(
+      client.reactions.map((reaction) => reaction.name),
+      ["x"],
+    );
+    assert.ok(client.removed.some((reaction) => reaction.name === "eyes"));
+  });
+
+  it("swaps the working eyes for the queue mark when the run is still waiting", async () => {
+    const client = new RecordingSlackClient();
+    const execute = createSlackOutcomeReactionExecutor({ client });
+
+    await execute({
+      agentExecutionId: "workflow-reaction",
+      toolType: "slack.outcome_reaction",
+      args: { outcome: "pending", marks: { pending: "hourglass_flowing_sand", failed: "x" } },
+      outputContext: slackContext(),
+    });
+
+    assert.deepEqual(
+      client.reactions.map((reaction) => reaction.name),
+      ["hourglass_flowing_sand"],
+    );
+    const removed = new Set(client.removed.map((reaction) => reaction.name));
+    assert.ok(removed.has("eyes"));
+    assert.ok(removed.has("x"));
+  });
+
+  it("clears the working and failure marks, adds nothing, and keeps a check mark", async () => {
+    const client = new RecordingSlackClient();
+    const execute = createSlackOutcomeReactionExecutor({ client });
+
+    await execute({
+      agentExecutionId: "workflow-reaction",
+      toolType: "slack.outcome_reaction",
+      args: {
+        clear: true,
+        marks: {
+          resolved: "white_check_mark",
+          pending: "hourglass_flowing_sand",
+          needs_human: "warning",
+          failed: "x",
+        },
+      },
+      outputContext: {
+        ...slackContext(),
+        threadTs: "1700000000.000001",
+        messageTs: "1700000000.000010",
+      },
+    });
+
+    assert.deepEqual(client.reactions, []);
+    assert.deepEqual(
+      new Set(client.removed.map((reaction) => reaction.name)),
+      new Set(["eyes", "hourglass_flowing_sand", "warning", "x"]),
+    );
+    // The message that owns the run is the thread root, where the card lives.
+    assert.ok(client.removed.every((reaction) => reaction.messageTs === "1700000000.000001"));
+  });
+
+  it("refuses a step that names neither an outcome nor clear", async () => {
+    const client = new RecordingSlackClient();
+    const execute = createSlackOutcomeReactionExecutor({ client });
+
+    await assert.rejects(
+      execute({
+        agentExecutionId: "workflow-reaction",
+        toolType: "slack.outcome_reaction",
+        args: { marks: { failed: "x" } },
+        outputContext: slackContext(),
+      }),
+    );
+    assert.deepEqual(client.removed, []);
+  });
+
   it("changes nothing when the step declares no mark for that outcome", async () => {
     const client = new RecordingSlackClient();
     const execute = createSlackOutcomeReactionExecutor({ client });

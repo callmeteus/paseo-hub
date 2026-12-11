@@ -302,6 +302,13 @@ interface ExecutionStream {
   rotateTimer: ReturnType<typeof setTimeout> | undefined;
   /** When the first card of this execution opened, for the minutes on the placeholder row. */
   firstOpenedAt: number | undefined;
+  /**
+   * What each row last looked like on a card of this execution, by row id.
+   *
+   * A finished row that the model or the mirror sends again, unchanged, is already on an
+   * earlier card, so drawing it again would only open a card that repeats it.
+   */
+  drawn: Map<string, string>;
   tasks: Map<string, TaskState>;
   /** Task ids the model set with slack.agent.stage. The mirror does not overwrite them. */
   explicitTaskIds: Set<string>;
@@ -1887,6 +1894,14 @@ async function deliver(
   // A real row takes over from the placeholder, which closes as done.
   const retired = retireWorkingRow(stream, outgoing);
   if (retired !== undefined) outgoing = [retired, ...outgoing];
+  // A finished row that is already on a card, unchanged, is not news. Dropping it here, before
+  // the card is judged expired, is what keeps a repeated "complete" from rotating the card.
+  const received = outgoing.length;
+  outgoing = outgoing.filter((chunk) => !alreadyDrawnAsClosed(stream, chunk));
+  if (received > 0 && outgoing.length === 0) {
+    await closeIfIdle(api, book, target, stream);
+    return;
+  }
   const expired =
     stream.ts !== undefined &&
     stream.openedAt !== undefined &&
@@ -1902,6 +1917,7 @@ async function deliver(
     });
     if (appended.ok || appended.error !== "message_not_in_streaming_state") {
       refuseOrThrow(appended);
+      rememberDrawn(stream, outgoing);
       await closeIfIdle(api, book, target, stream);
       return;
     }
@@ -1932,11 +1948,37 @@ async function deliver(
   refuseOrThrow(started);
   if (started.ts === undefined) throw new Error("Slack API stream timestamp missing");
   stream.ts = started.ts;
+  rememberDrawn(stream, opening);
   stream.openedAt = clock();
   stream.firstOpenedAt ??= stream.openedAt;
   armRotation(api, book, target, stream);
   await settleIdleSession(api, book, target);
   await closeIfIdle(api, book, target, stream);
+}
+
+/** The text that tells whether a row looks the same as it did the last time it was drawn. */
+function rowSignature(chunk: Extract<SlackStreamChunk, { type: "task_update" }>): string {
+  return JSON.stringify([chunk.status, chunk.title, chunk.details ?? null]);
+}
+
+/**
+ * Whether this chunk is a finished row that a card of this execution already shows.
+ *
+ * @param stream - The execution's stream
+ * @param chunk - Chunk about to be drawn
+ * @returns True for a complete or failed row identical to the one last drawn
+ */
+function alreadyDrawnAsClosed(stream: ExecutionStream, chunk: SlackStreamChunk): boolean {
+  if (chunk.type !== "task_update") return false;
+  if (chunk.status !== "complete" && chunk.status !== "error") return false;
+  return stream.drawn.get(chunk.id) === rowSignature(chunk);
+}
+
+/** Records the rows a card was just sent, so a later identical send can be recognised. */
+function rememberDrawn(stream: ExecutionStream, chunks: readonly SlackStreamChunk[]): void {
+  for (const chunk of chunks) {
+    if (chunk.type === "task_update") stream.drawn.set(chunk.id, rowSignature(chunk));
+  }
 }
 
 /** Steps a rotation has to draw again: open rows of the agent, not the Hub's own counters. */
@@ -2434,6 +2476,7 @@ function executionStream(executionId: string, target: SlackAgentRunTarget): Exec
     openedAt: undefined,
     rotateTimer: undefined,
     firstOpenedAt: undefined,
+    drawn: new Map(),
     tasks: carriedTasks(carried),
     explicitTaskIds: new Set(carried?.explicitTaskIds),
     modelStaged: false,

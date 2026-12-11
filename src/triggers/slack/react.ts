@@ -147,7 +147,9 @@ export const SLACK_OUTCOME_REACTION_OUTPUT_TYPE = "slack.outcome_reaction";
 
 const SlackOutcomeReactionArgsSchema = z
   .object({
-    outcome: SlackAgentOutcomeSchema,
+    outcome: SlackAgentOutcomeSchema.optional(),
+    /** Takes the working and failure marks off and adds none. Exclusive with `outcome`. */
+    clear: z.literal(true).optional(),
     /** One emoji name per outcome. An outcome left out keeps the message untouchable. */
     marks: z.record(z.string().min(1), z.string().min(1)),
   })
@@ -170,12 +172,16 @@ export const outcomeReactionOutputTool: OutputToolDefinition = {
         minLength: 1,
         description: "Outcome whose emoji this step leaves on the message.",
       },
+      clear: {
+        type: "boolean",
+        description: "Takes the working and failure marks off the message and adds none.",
+      },
       marks: {
         type: "object",
         description: "Emoji name per outcome.",
       },
     },
-    required: ["outcome", "marks"],
+    required: ["marks"],
     additionalProperties: false,
   },
 };
@@ -300,6 +306,23 @@ export async function applyOutcomeMarks(
 }
 
 /**
+ * Marks a clear step takes off: the working eyes and every outcome mark the step lists,
+ * except the check marks.
+ *
+ * The check marks stay on purpose. A check is the one mark that means "someone finished
+ * this", so a clear step removes the "still going" and "did not work" marks and leaves a
+ * resolution that is already there.
+ *
+ * @param marks - Emoji name per outcome the step declared
+ * @returns Reaction names to remove from the message
+ */
+export function clearableMarks(marks: Readonly<Record<string, string>>): Set<string> {
+  const names = new Set(["eyes", ...Object.values(marks)]);
+  for (const done of DONE_REACTION_NAMES) names.delete(done);
+  return names;
+}
+
+/**
  * Applies the outcome marks on the thread root of this run.
  *
  * @param options - Slack client that performs the reaction calls
@@ -314,17 +337,18 @@ export function createSlackOutcomeReactionExecutor(options: {
   return async function executeSlackOutcomeReaction(input) {
     const args = SlackOutcomeReactionArgsSchema.parse(input.args);
     const context = SlackReactOutputContextSchema.parse(input.outputContext);
-    await applyOutcomeMarks(
-      options.client,
-      {
-        organizationId: context.organizationId,
-        teamId: context.teamId,
-        channelId: context.channelId,
-        messageTs: context.threadTs ?? context.messageTs,
-      },
-      args.outcome,
-      args.marks,
-    );
+    const target = {
+      organizationId: context.organizationId,
+      teamId: context.teamId,
+      channelId: context.channelId,
+      messageTs: context.threadTs ?? context.messageTs,
+    };
+    if (args.clear === true) {
+      await clearReactionMarks(options.client, target, clearableMarks(args.marks), undefined);
+      return;
+    }
+    if (args.outcome === undefined) throw new Error("outcome_reaction needs outcome or clear");
+    await applyOutcomeMarks(options.client, target, args.outcome, args.marks);
   };
 }
 

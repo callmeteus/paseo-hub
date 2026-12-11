@@ -83,7 +83,8 @@ export function flattenTriggerReactions(authored: TriggerDocument): FlattenedRea
         steps.push({
           id,
           react: {
-            outcome: reaction.react.outcome,
+            ...(reaction.react.outcome === undefined ? {} : { outcome: reaction.react.outcome }),
+            ...(reaction.react.clear === undefined ? {} : { clear: true as const }),
             on_outcome: reaction.react.on_outcome,
           },
           ...(condition === undefined ? {} : { if: condition }),

@@ -9,13 +9,14 @@ import { createDurableWorkflowHandler } from "./engine.js";
 const MARKS = {
   resolved: "white_check_mark",
   pending: "hourglass_flowing_sand",
+  failed: "x",
 };
 
 describe("workflow reaction step", () => {
   it("applies the declared outcome without launching an agent", async () => {
     const calls: Array<{
       outputContext: unknown;
-      outcome: string;
+      outcome?: string;
       marks: Readonly<Record<string, string>>;
     }> = [];
 
@@ -58,6 +59,22 @@ describe("workflow reaction step", () => {
     assert.equal(await database.findAgentExecutionByWorkflowStepRunId(step.id), undefined);
   });
 
+  it("hands the executor a clear request and no outcome when the step clears marks", async () => {
+    const calls: Array<{ outcome?: string; clear?: true }> = [];
+    const { engine } = await createRunWithReactionStep("clear", {
+      reactSlackMessage: async (_context, reaction) => {
+        calls.push(reaction);
+      },
+    });
+
+    await engine.processAvailable();
+    await engine.stop();
+
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.clear, true);
+    assert.equal(calls[0]?.outcome, undefined);
+  });
+
   it("fails the step, and not the run, when the reaction cannot be applied", async () => {
     const { database, triggerRunId, engine } = await createRunWithReactionStep("resolved", {
       reactSlackMessage: async () => {
@@ -80,12 +97,13 @@ describe("workflow reaction step", () => {
 });
 
 async function createRunWithReactionStep(
-  outcome: "resolved" | "pending",
+  outcome: "resolved" | "pending" | "clear",
   options: {
     reactSlackMessage: (
       outputContext: unknown,
       reaction: {
-        outcome: "resolved" | "pending" | "needs_human" | "failed";
+        outcome?: "resolved" | "pending" | "needs_human" | "failed";
+        clear?: true;
         marks: Readonly<Record<string, string>>;
       },
     ) => Promise<void>;
@@ -119,7 +137,10 @@ async function createRunWithReactionStep(
           steps: [
             {
               id: "mark",
-              react: { outcome, on_outcome: MARKS },
+              react:
+                outcome === "clear"
+                  ? { clear: true, on_outcome: MARKS }
+                  : { outcome, on_outcome: MARKS },
             },
           ],
         },
