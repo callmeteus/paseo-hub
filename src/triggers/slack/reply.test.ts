@@ -253,6 +253,21 @@ describe("Slack reply output", () => {
     }
   });
 
+  it("posts Slack mrkdwn instead of Markdown bold", async () => {
+    const client = new RecordingSlackClient();
+    const execute = createSlackReplyExecutor({ client });
+    await execute({
+      agentExecutionId: "execution-1",
+      toolType: "slack.reply",
+      args: { content: "O botão **Publicar** no detalhe…" },
+      outputContext: slackContext(),
+    });
+    assert.deepEqual(
+      client.messages.map((message) => message.content),
+      ["O botão *Publicar* no detalhe…"],
+    );
+  });
+
   it("drops the upload and keeps the reply when Slack refuses the upload", async () => {
     const root = await mkdtemp(join(tmpdir(), "paseo-attachments-"));
     try {
