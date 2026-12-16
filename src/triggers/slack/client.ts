@@ -274,6 +274,13 @@ export interface SlackBotClient {
     text: string;
     blocks: readonly Record<string, unknown>[];
   }): Promise<SlackApiResult>;
+  /** Deletes a message the app posted. Used when a rotated agent card is superseded. */
+  deleteMessage?(input: {
+    organizationId: string;
+    teamId: string;
+    channelId: string;
+    messageTs: string;
+  }): Promise<SlackApiResult>;
   /**
    * Replaces the suggested prompts on the latest message in the channel.
    * An agent app ignores `thread_ts`, so this call never sends one.
@@ -836,6 +843,18 @@ export function createSlackBotClient(options: {
     });
   }
 
+  async function deleteMessage(input: {
+    organizationId: string;
+    teamId: string;
+    channelId: string;
+    messageTs: string;
+  }): Promise<SlackApiResult> {
+    return postAgentJson(input.organizationId, input.teamId, "chat.delete", {
+      channel: input.channelId,
+      ts: input.messageTs,
+    });
+  }
+
   async function createCodeChannel(input: {
     organizationId: string;
     teamId: string;
@@ -947,6 +966,7 @@ export function createSlackBotClient(options: {
     appendAgentStream,
     stopAgentStream,
     updateMessage,
+    deleteMessage,
     createCodeChannel,
     setCodeChannelProperties,
     setCodeChannelView,

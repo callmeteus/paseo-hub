@@ -243,6 +243,8 @@ interface SlackAgentApi {
   sendMessage: SlackBotClient["sendMessage"];
   /** Absent on a client that cannot edit a message. Choices then keep their own message. */
   updateMessage?: NonNullable<SlackBotClient["updateMessage"]>;
+  /** Absent when the token cannot delete bot messages. Rotations then leave superseded cards. */
+  deleteMessage?: NonNullable<SlackBotClient["deleteMessage"]>;
 }
 
 interface TaskState {
@@ -496,6 +498,69 @@ export function slackAgentRunFellBack(target: SlackAgentRunTarget): boolean {
 }
 
 /**
+ * Stops renewing the processing indicator before the provider closes the surface.
+ *
+ * A heartbeat tick can still be in flight when the execution record turns terminal.
+ * Turning the turn off here keeps that tick from putting the stop button back.
+ *
+ * @param target - Channel and thread of the run that just ended
+ */
+export function preemptSlackAgentRunEnd(target: SlackAgentRunTarget | undefined): void {
+  if (target === undefined) return;
+  const book = threads.get(threadKey(target));
+  if (book === undefined) return;
+  book.turnActive = false;
+  stopProcessingHeartbeat(book);
+}
+
+/**
+ * Run target for a Slack agent execution, when this execution carries the surface block.
+ *
+ * @param input - Trigger and output context stored on the execution
+ */
+export function slackAgentRunTargetFromContexts(input: {
+  triggerContext: unknown;
+  outputContext: unknown;
+}): SlackAgentRunTarget | undefined {
+  if (!isRecord(input.outputContext) || !isRecord(input.triggerContext)) return undefined;
+  const event = input.triggerContext["event"];
+  if (!isRecord(event)) return undefined;
+  const slack = event["slack"];
+  if (!isRecord(slack)) return undefined;
+  const triggerMessage = slack["trigger_message"];
+  if (!isRecord(triggerMessage)) return undefined;
+  const author = triggerMessage["author"];
+  const authorId = isRecord(author) && typeof author["id"] === "string" ? author["id"] : undefined;
+  const runContext =
+    "slackAgent" in input.outputContext ? input.outputContext : input.triggerContext["target"];
+  if (!isRecord(runContext) || runContext["slackAgent"] === undefined) return undefined;
+  const organizationId = runContext["organizationId"];
+  const teamId = runContext["teamId"];
+  const channelId = runContext["channelId"];
+  const threadTs = runContext["threadTs"];
+  const slackAgent = runContext["slackAgent"];
+  if (
+    typeof organizationId !== "string" ||
+    typeof teamId !== "string" ||
+    typeof channelId !== "string" ||
+    typeof threadTs !== "string" ||
+    !isRecord(slackAgent)
+  ) {
+    return undefined;
+  }
+  const parsed = SlackAgentBlockSchema.safeParse(slackAgent);
+  if (!parsed.success) return undefined;
+  return {
+    organizationId,
+    teamId,
+    channelId,
+    threadTs,
+    authorId,
+    block: parsed.data,
+  };
+}
+
+/**
  * Closes the surface at the end of the run.
  *
  * Success leaves a session the model parked as `suspended` or `closed` alone. Failure marks
@@ -536,7 +601,11 @@ export async function finishSlackAgentRun(
       await finishFailedSession(api, target, open, book, failureReason);
       return;
     }
-    await closeOpenStreams(api, target, open, "active");
+    await closeOpenStreams(api, target, open, "suspended");
+    if (book !== undefined) {
+      book.heldSession = "suspended";
+      book.agentClosed = true;
+    }
     forgetStreams(target);
   } finally {
     await archiveOpenedCodeChannel(client, target, book, summaryTs);
@@ -611,7 +680,7 @@ async function closeOpenStreams(
       content: owed,
     });
   }
-  if (!closed) await setSession(api, target, session);
+  if (!closed || session !== "processing") await setSession(api, target, session);
 }
 
 /**
@@ -2173,6 +2242,7 @@ async function refreshProcessing(
   book: ThreadBook,
   target: SlackAgentRunTarget,
 ): Promise<void> {
+  if (book.turnActive === false) return;
   const renewed = await api.setAgentSessionStatus({
     organizationId: target.organizationId,
     teamId: target.teamId,
@@ -2250,6 +2320,7 @@ function startProcessingHeartbeat(
 ): void {
   stopProcessingHeartbeat(book);
   const beat = setInterval(() => {
+    if (book.turnActive === false) return;
     rotateExpiredStreams(api, book, target).catch((error: unknown) => {
       reportSlackFailure(error, "slack.agent.stream.rotate", target);
     });
@@ -2283,10 +2354,14 @@ async function closeStream(
   await settleOpenStep(api, bookFor(target), target, stream, session);
   // Whatever the rate limit was holding lands before the card closes.
   if (stream.ts === undefined) return;
+  const streamTs = stream.ts;
+  // Slack cannot append to a stream after its clock runs out, so the Hub opens the next
+  // card on a new message. Deleting the superseded message keeps one card in the thread.
+  const superseded = session === "processing" && api.deleteMessage !== undefined;
   const blocks = session === "processing" ? undefined : slackFeedbackBlocks();
   // A rotation keeps the buffered text for the next stream. Only the final close sends it.
   const owed = session === "processing" ? undefined : takeFinalAssistantText(stream);
-  const handedOver = handedOverRows(stream, target.locale);
+  const handedOver = superseded ? [] : handedOverRows(stream, target.locale);
   const closing: SlackStreamChunk[] = [
     ...handedOver,
     ...(owed === undefined ? [] : [{ type: "markdown_text" as const, text: owed }]),
@@ -2295,18 +2370,56 @@ async function closeStream(
     organizationId: target.organizationId,
     teamId: target.teamId,
     channelId: target.channelId,
-    streamTs: stream.ts,
+    streamTs,
     ...(closing.length === 0 ? {} : { chunks: closing }),
     sessionStatus: session,
     ...(blocks === undefined ? {} : { blocks }),
   });
   stream.ts = undefined;
-  if (stopped.ok || stopped.error === "message_not_in_streaming_state") return;
+  if (stopped.ok || stopped.error === "message_not_in_streaming_state") {
+    if (superseded) await removeSupersededCard(api, target, streamTs);
+    return;
+  }
   if (stopped.error === "stopped_by_user") {
     stoppedThreads.add(threadKey(target));
     throw new SlackAgentSurfaceError("The person stopped this Slack session.");
   }
   refuseOrThrow(stopped);
+}
+
+/**
+ * Drops a rotated agent card people should not read any more.
+ *
+ * @param api - Workspace bot
+ * @param target - Channel and thread of the run
+ * @param streamTs - Timestamp of the message to remove
+ */
+async function removeSupersededCard(
+  api: SlackAgentApi,
+  target: SlackAgentRunTarget,
+  streamTs: string,
+): Promise<void> {
+  if (api.deleteMessage === undefined) return;
+  try {
+    const removed = await api.deleteMessage({
+      organizationId: target.organizationId,
+      teamId: target.teamId,
+      channelId: target.channelId,
+      messageTs: streamTs,
+    });
+    if (!removed.ok && removed.error !== "message_not_found") {
+      logger.warn(
+        {
+          provider: "slack",
+          operation: "slack.agent.stream.supersede",
+          error: removed.error,
+        },
+        "Slack agent card was not deleted after rotation",
+      );
+    }
+  } catch (error) {
+    reportSlackFailure(error, "slack.agent.stream.supersede", target);
+  }
 }
 
 /**
@@ -2702,6 +2815,9 @@ function agentApi(client: SlackBotClient): SlackAgentApi | undefined {
     ...(client.updateMessage === undefined
       ? {}
       : { updateMessage: client.updateMessage.bind(client) }),
+    ...(client.deleteMessage === undefined
+      ? {}
+      : { deleteMessage: client.deleteMessage.bind(client) }),
   };
 }
 
