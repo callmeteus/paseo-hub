@@ -4,6 +4,7 @@ import { z } from "zod";
 import { reportFailure } from "../../failures/index.js";
 import { logger } from "../../logger.js";
 import { readSlackMessageFiles, readSlackMessageText } from "./forwarded-message.js";
+import { toSlackMrkdwn } from "./mrkdwn.js";
 
 const SlackApiResponseSchema = z
   .object({ ok: z.boolean(), error: z.string().optional() })
@@ -831,7 +832,7 @@ export function createSlackBotClient(options: {
     return postAgentJson(input.organizationId, input.teamId, "chat.update", {
       channel: input.channelId,
       ts: input.messageTs,
-      text: input.text,
+      text: toSlackMrkdwn(input.text),
       blocks: input.blocks,
     });
   }
@@ -929,14 +930,14 @@ export function createSlackBotClient(options: {
       postAgentJson(input.organizationId, input.teamId, "chat.postMessage", {
         channel: input.channelId,
         thread_ts: input.threadTs,
-        text: input.content,
+        text: toSlackMrkdwn(input.content),
         ...(input.blocks === undefined ? {} : { blocks: input.blocks }),
       }),
     postEphemeral: async (input) => {
       const result = await postAgentJson(input.organizationId, input.teamId, "chat.postEphemeral", {
         channel: input.channelId,
         user: input.userId,
-        text: input.content,
+        text: toSlackMrkdwn(input.content),
       });
       if (!result.ok) throw new Error(`Slack API ${result.error ?? "unknown_error"}`);
     },

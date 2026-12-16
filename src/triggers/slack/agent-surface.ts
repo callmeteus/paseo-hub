@@ -27,6 +27,7 @@ import type {
   SlackStreamSource,
   SlackStreamTaskStatus,
 } from "./client.js";
+import { toSlackMrkdwn } from "./mrkdwn.js";
 import {
   slackChoiceBlocks,
   slackFeedbackBlocks,
@@ -1830,7 +1831,7 @@ async function attachChoicesToReply(
  */
 function slackTextBlocks(text: string): Record<string, unknown>[] {
   const blocks: Record<string, unknown>[] = [];
-  let rest = text;
+  let rest = toSlackMrkdwn(text);
   while (rest.length > SECTION_TEXT_LIMIT) {
     const boundary = rest.lastIndexOf("\n", SECTION_TEXT_LIMIT);
     const end = boundary > 0 ? boundary : SECTION_TEXT_LIMIT;

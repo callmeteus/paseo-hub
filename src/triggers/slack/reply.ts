@@ -4,6 +4,7 @@ import type { OutputExecutor } from "../../execution-capabilities/outputs.js";
 import { reportFailure } from "../../failures/index.js";
 import type { SlackBotClient } from "./client.js";
 import { noteSlackRunReplied, rememberSlackReply } from "./last-reply.js";
+import { toSlackMrkdwn } from "./mrkdwn.js";
 import { SlackOutboundTextError, checkOutboundText, extractLocalAttachments } from "./outbound.js";
 
 const SlackReplyArgsSchema = z.object({ content: z.string().min(1) });
@@ -41,12 +42,13 @@ export function createSlackReplyExecutor(options: { client: SlackBotClient }): O
     // A reply that only carries files still answered the thread.
     if (files.length > 0) noteSlackRunReplied(input.agentExecutionId);
     if (text.length === 0) return;
+    const posted = toSlackMrkdwn(text);
     const sent = await options.client.sendMessage({
       organizationId: context.organizationId,
       teamId: context.teamId,
       channelId: context.channelId,
       threadTs: context.threadTs,
-      content: text,
+      content: posted,
     });
     noteSlackRunReplied(input.agentExecutionId);
     // A client that does not report the timestamp leaves nothing to update later.
@@ -55,7 +57,7 @@ export function createSlackReplyExecutor(options: { client: SlackBotClient }): O
     rememberSlackReply(input.agentExecutionId, {
       threadKey: `${context.teamId}\0${context.channelId}\0${context.threadTs}`,
       messageTs,
-      text,
+      text: posted,
     });
   };
 }
