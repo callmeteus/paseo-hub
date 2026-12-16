@@ -83,6 +83,47 @@ describe("Slack agent surface", () => {
     });
   });
 
+  it("leaves one visible agent card when a run outlasts several rotations", async () => {
+    let now = 1_000_000;
+    setSlackAgentClockForTests(() => now);
+    const { client, calls } = surfaceClient();
+    const target = runTarget({ display: "plan", session_title: "Deploy" });
+    assert.equal(await beginSlackAgentRun(client, target), "agent");
+    await runTool(client, "slack.agent.stage", {
+      id: "read",
+      title: "Reading",
+      status: "in_progress",
+    });
+    for (let rotation = 0; rotation < 5; rotation += 1) {
+      now += 9 * MINUTE;
+      await runTool(client, "slack.agent.stage", {
+        id: "read",
+        title: "Reading",
+        status: "in_progress",
+      });
+    }
+    const starts = calls.filter((call) => call.method === "start").length;
+    const deleted = calls.filter((call) => call.method === "delete").length;
+    assert.equal(starts - deleted, 1);
+    await finishSlackAgentRun(client, target, "success");
+    const statuses = calls.filter((call) => call.method === "status");
+    assert.equal(statuses.at(-1)?.input.status, "suspended");
+  });
+
+  it("ends as suspended when the run finishes without slack_finish", async () => {
+    const { client, calls } = surfaceClient();
+    const target = runTarget({ display: "timeline" });
+    assert.equal(await beginSlackAgentRun(client, target), "agent");
+    await runTool(client, "slack.agent.stage", {
+      id: "read",
+      title: "Reading",
+      status: "complete",
+    });
+    await finishSlackAgentRun(client, target, "success");
+    assert.equal(lastCall(calls, "stop")?.input.sessionStatus, "suspended");
+    assert.equal(lastCall(calls, "status")?.input.status, "suspended");
+  });
+
   it("rotates the stream at 8 minutes and renews processing after 50", async () => {
     let now = 1_000_000;
     setSlackAgentClockForTests(() => now);
@@ -196,11 +237,11 @@ describe("Slack agent surface", () => {
       status: "in_progress",
     });
     const stop = calls.find((call) => call.method === "stop");
-    const handed = (stop?.input.chunks ?? []).map((chunk) => [chunk.id, chunk.status]);
-    assert.deepEqual(handed, [
-      ["BAR", "complete"],
-      ["GDV", "complete"],
-    ]);
+    assert.equal(stop?.input.chunks?.length ?? 0, 0);
+    assert.equal(
+      calls.some((call) => call.method === "delete"),
+      true,
+    );
     const reopened = calls.filter((call) => call.method === "start")[1];
     assert.deepEqual(
       (reopened?.input.chunks ?? []).map((chunk) => [chunk.id, chunk.status]),
@@ -1117,7 +1158,7 @@ describe("Slack agent surface", () => {
     await beginSlackAgentRun(idle.client, target);
     await runTool(idle.client, "slack.agent.say", { text: "Plan." }, context(block));
     await finishSlackAgentRun(idle.client, target, "success");
-    assert.equal(lastCall(idle.calls, "stop")?.input.sessionStatus, "active");
+    assert.equal(lastCall(idle.calls, "stop")?.input.sessionStatus, "suspended");
     assert.equal(lastCall(idle.calls, "stop")?.input.blocks?.[0]?.["block_id"], "paseo_feedback");
 
     resetSlackAgentSurfaceForTests();
@@ -1713,7 +1754,16 @@ function lastCall(
 }
 
 interface RecordedCall {
-  method: "status" | "rename" | "start" | "append" | "stop" | "prompts" | "message" | "update";
+  method:
+    | "status"
+    | "rename"
+    | "start"
+    | "append"
+    | "stop"
+    | "delete"
+    | "prompts"
+    | "message"
+    | "update";
   input: {
     status?: string;
     title?: string;
@@ -1845,6 +1895,10 @@ function surfaceClient(
     },
     stopAgentStream: (input) => {
       calls.push({ method: "stop", input });
+      return Promise.resolve({ ok: true });
+    },
+    deleteMessage: (input) => {
+      calls.push({ method: "delete", input });
       return Promise.resolve({ ok: true });
     },
     setSuggestedPrompts: (input) => {

@@ -33,7 +33,11 @@ import {
   integrationRequestDiagnostic,
   integrationRequestFailureReason,
 } from "../failures/integration-request.js";
-import { projectSlackAgentTimeline } from "../triggers/slack/agent-surface.js";
+import {
+  preemptSlackAgentRunEnd,
+  projectSlackAgentTimeline,
+  slackAgentRunTargetFromContexts,
+} from "../triggers/slack/agent-surface.js";
 import { executionFeatureValues, type TriggerProvider } from "../triggers/index.js";
 import { formatRemaining, message } from "../i18n/messages.js";
 import { runtimeWarningDelayMs } from "../config/runtime-warning.js";
@@ -1474,6 +1478,7 @@ export class DaemonDispatchLifecycle {
     await this.notifyExecutionTerminal(execution);
     if (options.deferHubAction !== true) await this.reconcileHubActionSafely(execution);
     if (execution.workflowStepRunId === null) {
+      preemptSlackAgentRunEnd(slackAgentRunTargetFromContexts(execution));
       await this.notifyExecutionLifecycle(execution).catch((error: unknown) => {
         this.report(error, "daemon.provider.execution-complete", { executionId });
       });
@@ -1544,6 +1549,7 @@ export class DaemonDispatchLifecycle {
     await this.notifyExecutionTerminal(execution);
     await this.reconcileHubActionSafely(execution);
     if (details.notifyProvider !== false && execution.workflowStepRunId === null) {
+      preemptSlackAgentRunEnd(slackAgentRunTargetFromContexts(execution));
       await this.notifyExecutionLifecycle(execution, reason).catch((error: unknown) => {
         this.report(error, "daemon.provider.execution-fail", { executionId });
       });
