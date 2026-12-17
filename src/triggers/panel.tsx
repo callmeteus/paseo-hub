@@ -859,6 +859,7 @@ function applyReactionFlow(
         githubRepositories: agent.githubRepositories,
         githubPermissions: agent.githubPermissions,
         githubDuration: agent.githubDuration,
+        githubRenew: agent.githubRenew,
         prompt: agent.prompt,
         maxRuntime: agent.maxRuntime,
         idleTimeout: agent.idleTimeout,
@@ -1269,6 +1270,13 @@ function TriggerForm({
                         placeholder={'{"contents":"write","pull_requests":"write"}'}
                         {...fieldError(errors, "githubPermissions")}
                       />
+                      <CheckboxField
+                        id="trigger-github-renew"
+                        label="Renew the GitHub token while the run is active"
+                        description="Git fetches a fresh token with the same repositories and permissions when the current one nears its lifetime."
+                        checked={form.githubRenew}
+                        onChange={(checked) => update("githubRenew", checked)}
+                      />
                     </>
                   ) : null}
                 </div>
@@ -1290,6 +1298,7 @@ function TriggerForm({
                         githubRepositories: form.githubRepositories,
                         githubPermissions: form.githubPermissions,
                         githubDuration: form.githubDuration,
+                        githubRenew: form.githubRenew,
                         prompt: form.prompt,
                         maxRuntime: form.maxRuntime,
                         idleTimeout: form.idleTimeout,
@@ -1655,6 +1664,7 @@ function defaultForm(snapshot: TriggerSnapshot): TriggerFormValue {
     githubRepositories: "",
     githubPermissions: "",
     githubDuration: "1h",
+    githubRenew: false,
     channels: "",
     locale: "",
     outputs: [],

@@ -124,6 +124,8 @@ export interface TriggerFormValue {
   githubRepositories: string;
   githubPermissions: string;
   githubDuration: string;
+  /** `github.renew`. */
+  githubRenew: boolean;
   /** Ordered text and included instruction files. One text block is stored as a string. */
   prompt: InstructionDraft[];
   /** `slack_agent`. Off omits the block. */
@@ -308,6 +310,7 @@ function runFormFields(
   | "githubRepositories"
   | "githubPermissions"
   | "githubDuration"
+  | "githubRenew"
   | "prompt"
   | "guardrails"
   | "worktree"
@@ -332,6 +335,7 @@ function runFormFields(
     githubPermissions:
       run.github?.permissions === undefined ? "" : JSON.stringify(run.github.permissions, null, 2),
     githubDuration: run.github?.duration ?? "",
+    githubRenew: run.github?.renew === true,
     prompt: projectInstructions(run.prompt),
     guardrails: projectGuardrails(run.guardrails),
     worktree: projectWorktree(run.target.worktree),
@@ -844,6 +848,7 @@ function githubAuthority(value: TriggerFormValue) {
     ...(repositories.length === 0 ? {} : { repositories }),
     ...(permissions === undefined ? {} : { permissions }),
     ...(duration === undefined ? {} : { duration }),
+    ...(value.githubRenew ? { renew: true } : {}),
   };
 }
 

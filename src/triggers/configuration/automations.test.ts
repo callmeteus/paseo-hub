@@ -31,6 +31,7 @@ const form: TriggerFormValue = {
   githubRepositories: "",
   githubPermissions: "",
   githubDuration: "1h",
+  githubRenew: false,
   channels: "",
   webhookSecret: "",
   guardrails: [],

@@ -34,6 +34,7 @@ import { Route as ApiBillingPlansRouteImport } from './routes/api/billing/plans'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 import { Route as AgentSessionsSessionIdMcpRouteImport } from './routes/agent-sessions/$sessionId/mcp'
 import { Route as AgentExecutionsExecutionIdMcpRouteImport } from './routes/agent-executions/$executionId/mcp'
+import { Route as AgentExecutionsExecutionIdGithubTokenRouteImport } from './routes/agent-executions/$executionId/github-token'
 import { Route as ApiV1CliAuthorizationsPollRouteImport } from './routes/api/v1/cli-authorizations/poll'
 import { Route as ApiIntegrationsTelegramEventsRouteImport } from './routes/api/integrations/telegram/events'
 import { Route as ApiIntegrationsTelegramCallbackRouteImport } from './routes/api/integrations/telegram/callback'
@@ -191,6 +192,12 @@ const AgentExecutionsExecutionIdMcpRoute =
   AgentExecutionsExecutionIdMcpRouteImport.update({
     id: '/agent-executions/$executionId/mcp',
     path: '/agent-executions/$executionId/mcp',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const AgentExecutionsExecutionIdGithubTokenRoute =
+  AgentExecutionsExecutionIdGithubTokenRouteImport.update({
+    id: '/agent-executions/$executionId/github-token',
+    path: '/agent-executions/$executionId/github-token',
     getParentRoute: () => rootRouteImport,
   } as any)
 const ApiV1CliAuthorizationsPollRoute =
@@ -402,6 +409,7 @@ export interface FileRoutesByFullPath {
   '/test/smoke': typeof TestSmokeRoute
   '/test/stripe-checkout': typeof TestStripeCheckoutRoute
   '/test/trigger': typeof TestTriggerRoute
+  '/agent-executions/$executionId/github-token': typeof AgentExecutionsExecutionIdGithubTokenRoute
   '/agent-executions/$executionId/mcp': typeof AgentExecutionsExecutionIdMcpRoute
   '/agent-sessions/$sessionId/mcp': typeof AgentSessionsSessionIdMcpRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -460,6 +468,7 @@ export interface FileRoutesByTo {
   '/test/stripe-checkout': typeof TestStripeCheckoutRoute
   '/test/trigger': typeof TestTriggerRoute
   '/': typeof ShellIndexRoute
+  '/agent-executions/$executionId/github-token': typeof AgentExecutionsExecutionIdGithubTokenRoute
   '/agent-executions/$executionId/mcp': typeof AgentExecutionsExecutionIdMcpRoute
   '/agent-sessions/$sessionId/mcp': typeof AgentSessionsSessionIdMcpRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -516,6 +525,7 @@ export interface FileRoutesById {
   '/test/stripe-checkout': typeof TestStripeCheckoutRoute
   '/test/trigger': typeof TestTriggerRoute
   '/_shell/': typeof ShellIndexRoute
+  '/agent-executions/$executionId/github-token': typeof AgentExecutionsExecutionIdGithubTokenRoute
   '/agent-executions/$executionId/mcp': typeof AgentExecutionsExecutionIdMcpRoute
   '/agent-sessions/$sessionId/mcp': typeof AgentSessionsSessionIdMcpRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -576,6 +586,7 @@ export interface FileRouteTypes {
     | '/test/smoke'
     | '/test/stripe-checkout'
     | '/test/trigger'
+    | '/agent-executions/$executionId/github-token'
     | '/agent-executions/$executionId/mcp'
     | '/agent-sessions/$sessionId/mcp'
     | '/api/auth/$'
@@ -634,6 +645,7 @@ export interface FileRouteTypes {
     | '/test/stripe-checkout'
     | '/test/trigger'
     | '/'
+    | '/agent-executions/$executionId/github-token'
     | '/agent-executions/$executionId/mcp'
     | '/agent-sessions/$sessionId/mcp'
     | '/api/auth/$'
@@ -689,6 +701,7 @@ export interface FileRouteTypes {
     | '/test/stripe-checkout'
     | '/test/trigger'
     | '/_shell/'
+    | '/agent-executions/$executionId/github-token'
     | '/agent-executions/$executionId/mcp'
     | '/agent-sessions/$sessionId/mcp'
     | '/api/auth/$'
@@ -743,6 +756,7 @@ export interface RootRouteChildren {
   TestSmokeRoute: typeof TestSmokeRoute
   TestStripeCheckoutRoute: typeof TestStripeCheckoutRoute
   TestTriggerRoute: typeof TestTriggerRoute
+  AgentExecutionsExecutionIdGithubTokenRoute: typeof AgentExecutionsExecutionIdGithubTokenRoute
   AgentExecutionsExecutionIdMcpRoute: typeof AgentExecutionsExecutionIdMcpRoute
   AgentSessionsSessionIdMcpRoute: typeof AgentSessionsSessionIdMcpRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
@@ -942,6 +956,13 @@ declare module '@tanstack/react-router' {
       path: '/agent-executions/$executionId/mcp'
       fullPath: '/agent-executions/$executionId/mcp'
       preLoaderRoute: typeof AgentExecutionsExecutionIdMcpRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/agent-executions/$executionId/github-token': {
+      id: '/agent-executions/$executionId/github-token'
+      path: '/agent-executions/$executionId/github-token'
+      fullPath: '/agent-executions/$executionId/github-token'
+      preLoaderRoute: typeof AgentExecutionsExecutionIdGithubTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/v1/cli-authorizations/poll': {
@@ -1317,6 +1338,8 @@ const rootRouteChildren: RootRouteChildren = {
   TestSmokeRoute: TestSmokeRoute,
   TestStripeCheckoutRoute: TestStripeCheckoutRoute,
   TestTriggerRoute: TestTriggerRoute,
+  AgentExecutionsExecutionIdGithubTokenRoute:
+    AgentExecutionsExecutionIdGithubTokenRoute,
   AgentExecutionsExecutionIdMcpRoute: AgentExecutionsExecutionIdMcpRoute,
   AgentSessionsSessionIdMcpRoute: AgentSessionsSessionIdMcpRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,

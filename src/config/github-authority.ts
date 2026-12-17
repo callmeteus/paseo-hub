@@ -92,13 +92,20 @@ export interface AuthoredGitHubAuthority {
   repositories?: readonly string[] | undefined;
   permissions?: Readonly<Record<string, GitHubPermissionLevel>> | undefined;
   duration?: string | undefined;
+  renew?: boolean | undefined;
 }
 
 export interface CompiledGitHubAuthority {
   connection: string;
   repositories?: readonly string[] | undefined;
   permissions: Readonly<Record<string, GitHubPermissionLevel>>;
+  /** Caps each minted token. With `renew`, it caps each renewed token, not the execution. */
   durationMs: number;
+  /**
+   * Opt-in: the running execution may pull a fresh token with the same connection,
+   * repositories and permissions. Present only when authored as `true`.
+   */
+  renew?: true | undefined;
 }
 
 const GitHubPermissionSchema = z.enum(["read", "write", "admin"]);
@@ -109,6 +116,7 @@ export const AuthoredGitHubAuthoritySchema = z
     repositories: z.array(z.string().regex(REPOSITORY_FULL_NAME)).min(1).optional(),
     permissions: z.record(z.string(), GitHubPermissionSchema).optional(),
     duration: z.string().min(1).optional(),
+    renew: z.boolean().optional(),
   })
   .strict();
 
@@ -118,6 +126,7 @@ export const CompiledGitHubAuthoritySchema: z.ZodType<CompiledGitHubAuthority> =
     repositories: z.array(z.string().regex(REPOSITORY_FULL_NAME)).min(1).optional(),
     permissions: z.record(z.string(), GitHubPermissionSchema),
     durationMs: z.number().int().positive().max(GITHUB_MAX_DURATION_MS),
+    renew: z.literal(true).optional(),
   })
   .strict();
 
@@ -140,6 +149,7 @@ export function compileGitHubAuthority(
     ...(value.repositories === undefined ? {} : { repositories: [...value.repositories] }),
     permissions: { ...(value.permissions ?? DEFAULT_GITHUB_PERMISSIONS) },
     durationMs,
+    ...(value.renew === true ? { renew: true as const } : {}),
   };
 }
 

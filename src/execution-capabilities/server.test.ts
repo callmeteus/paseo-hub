@@ -18,6 +18,8 @@ import { z } from "zod";
 import { hashAgentExecutionCompletionToken } from "../agent-executions/completion-token.js";
 import type { JsonValue } from "../config/compiler.js";
 import { createMemoryDatabase } from "../db/memory.js";
+import type { CompiledGitHubAuthority } from "../config/github-authority.js";
+import { createExecutionAuthority } from "../execution-authority/index.js";
 import type { LaunchMachineIntent } from "../dispatcher/launch-machine-intent.js";
 import { createFetchServer } from "../http/node-server.js";
 import { registerResponseLifecycle, takeResponseLifecycle } from "../http/response-lifecycle.js";
@@ -1270,6 +1272,107 @@ describe("execution output door", () => {
     );
     assert.equal(response.status, 409);
     assert.equal(calls.length, 0);
+  });
+});
+
+describe("execution GitHub token door", () => {
+  const renewing = {
+    connection: "getpaseo-github",
+    repositories: ["getpaseo/paseo"],
+    permissions: { contents: "write" },
+    durationMs: 60 * 60 * 1000,
+    renew: true,
+  } satisfies CompiledGitHubAuthority;
+
+  async function tokenFixture(github: CompiledGitHubAuthority | null = renewing) {
+    const fixture = await capabilityFixture();
+    const minted: string[] = [];
+    const authority = createExecutionAuthority({
+      database: fixture.database,
+      connectionsForProject: () => async () => "unused",
+      githubAuthority: {
+        async mint() {
+          minted.push(`github-token-${minted.length + 1}`);
+          return {
+            token: minted.at(-1)!,
+            expiresAt: Date.now() + 60 * 60 * 1000,
+            botUserId: 1,
+            botLogin: "paseo[bot]",
+          };
+        },
+        async revoke() {},
+      },
+      isExecutionActive: async (executionId) => {
+        const execution = await fixture.database.findAgentExecutionById(executionId);
+        return execution?.status === "spawning" || execution?.status === "running";
+      },
+    });
+    await authority.materialize({
+      executionId: fixture.executionId,
+      projectId: "project-1",
+      triggerContext: { provider: "manual" },
+      ...(github === null ? { env: { STATIC: "value" } } : { github }),
+    });
+    const server = createExecutionCapabilityServer({
+      database: fixture.database,
+      outputs: fixture.outputs,
+      completeExecution: async () => {
+        throw new Error("unused");
+      },
+      renewGitHubToken: (executionId) => authority.renewGitHubToken(executionId),
+    });
+    const request = (headers: Record<string, string> = {}, token: string | null = "token") =>
+      server.handleGitHubToken(
+        new Request(`https://hub.test/agent-executions/${fixture.executionId}/github-token`, {
+          method: "POST",
+          headers: {
+            ...(token === null ? {} : { authorization: `Bearer ${token}` }),
+            ...headers,
+          },
+        }),
+        fixture.executionId,
+      );
+    return { ...fixture, minted, request };
+  }
+
+  it("returns the current token as JSON or as bare text for the credential helper", async () => {
+    const fixture = await tokenFixture();
+    const json = await fixture.request();
+    assert.equal(json.status, 200);
+    assert.equal(json.headers.get("cache-control"), "no-store");
+    const body = z
+      .object({ token: z.string(), expiresAt: z.iso.datetime() })
+      .parse(await json.json());
+    assert.equal(body.token, "github-token-1");
+    const text = await fixture.request({ accept: "text/plain" });
+    assert.equal(text.status, 200);
+    assert.equal(await text.text(), "github-token-1");
+    assert.deepEqual(fixture.minted, ["github-token-1"]);
+  });
+
+  it("rejects a call without the execution token", async () => {
+    const fixture = await tokenFixture();
+    assert.equal((await fixture.request({}, null)).status, 401);
+    assert.equal((await fixture.request({}, "wrong")).status, 401);
+  });
+
+  it("refuses a step without renewal or without GitHub authority", async () => {
+    const disabled = await tokenFixture({ ...renewing, renew: undefined });
+    const refused = await disabled.request();
+    assert.equal(refused.status, 403);
+    assert.deepEqual(await refused.json(), { error: "github_renewal_disabled" });
+    const missing = await tokenFixture(null);
+    const absent = await missing.request();
+    assert.equal(absent.status, 404);
+    assert.deepEqual(await absent.json(), { error: "github_authority_not_configured" });
+  });
+
+  it("refuses the door once the execution is no longer live", async () => {
+    const fixture = await tokenFixture();
+    await fixture.database.transitionAgentExecution(fixture.executionId, "failed");
+    const response = await fixture.request({ accept: "text/plain" });
+    assert.equal(response.status, 409);
+    assert.deepEqual(await response.json(), { error: "execution_not_live" });
   });
 });
 

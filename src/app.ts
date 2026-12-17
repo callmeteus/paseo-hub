@@ -112,6 +112,7 @@ export interface HubOperations {
   handleSessionCapabilities(request: Request, sessionId: string): Promise<Response>;
   handleExecutionCapabilities(request: Request, executionId: string): Promise<Response>;
   handleExecutionOutput(request: Request, executionId: string, type: string): Promise<Response>;
+  handleExecutionGitHubToken(request: Request, executionId: string): Promise<Response>;
   handleAttachmentDownload(
     request: Request,
     executionId: string,
@@ -405,6 +406,10 @@ export function createHubApplication(options: HubRuntimeOptions): HubApplication
       capabilityServer === null
         ? databaseUnavailable()
         : capabilityServer.handleOutput(request, executionId, type),
+    handleExecutionGitHubToken: (request, executionId) =>
+      capabilityServer === null
+        ? databaseUnavailable()
+        : capabilityServer.handleGitHubToken(request, executionId),
     handleAttachmentDownload: (request, executionId, attachmentId) =>
       attachments === undefined
         ? databaseUnavailable()
@@ -485,6 +490,7 @@ function createAppExecutionCapabilityServer(
   if (options.database === null || daemonModule === null) {
     return null;
   }
+  const authority = options.executionAuthority;
   return createExecutionCapabilityServer({
     ...(options.completionTokenSecret === undefined
       ? {}
@@ -501,6 +507,9 @@ function createAppExecutionCapabilityServer(
       return { matched: false };
     },
     onHardDeadlineCleared: (execution) => daemonModule.lifecycle.noteHardDeadlineCleared(execution),
+    ...(authority === undefined
+      ? {}
+      : { renewGitHubToken: (executionId: string) => authority.renewGitHubToken(executionId) }),
   });
 }
 

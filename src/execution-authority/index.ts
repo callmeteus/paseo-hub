@@ -13,16 +13,30 @@ import type {
 import type { Database } from "../db/types.js";
 import type { GitHubAuthorityRegistration } from "../providers/registration.js";
 import { reportFailure } from "../failures/index.js";
-import type { ExecutionCredentialLease } from "./internal/store.js";
+import type { ExecutionCredentialLease, ExecutionGitHubGrant } from "./internal/store.js";
 export { ExecutionAuthorityRepository } from "./internal/store.js";
 export type {
   ExecutionAuthorityStore,
   ExecutionAuthorityRecord,
   ExecutionCredentialLease,
+  ExecutionGitHubGrant,
 } from "./internal/store.js";
 
 const TOKEN_REVOCATION_TIMEOUT_MS = 10_000;
 const REVOCATION_RETRY_BASE_DELAY_MS = 1_000;
+/** A renewal request reuses the newest step token while it has at least this long left. */
+const GITHUB_RENEWAL_MARGIN_MS = 10 * 60 * 1000;
+
+/**
+ * Git credential helper used when the step `github` block sets `renew: true`.
+ *
+ * The agent environment is fixed at spawn, so renewal is pulled: on `get`, the helper asks
+ * the execution-scoped Hub door for the current token with the execution completion token.
+ * Any failure falls back to `gh auth git-credential`, which serves the spawn-time GH_TOKEN,
+ * so the helper can never do worse than the non-renewing one. POSIX sh and curl only.
+ */
+export const GITHUB_RENEWING_CREDENTIAL_HELPER =
+  '!f() { if [ "$1" = get ] && t=$(curl -fsS --max-time 10 -X POST -H "Authorization: Bearer $PASEO_HUB_EXECUTION_TOKEN" -H "Accept: text/plain" "$PASEO_HUB_GITHUB_TOKEN_URL") && [ -n "$t" ]; then cat >/dev/null; printf \'username=x-access-token\\npassword=%s\\n\' "$t"; else gh auth git-credential "$@"; fi; }; f';
 
 export interface ExecutionAuthorityClock {
   now(): number;
@@ -46,8 +60,21 @@ export interface ExecutionAuthorityMaterialization {
 export interface MaterializedExecutionAuthority {
   env: Record<string, string>;
 }
+export type GitHubTokenRenewal =
+  | { status: "issued"; token: string; expiresAt: number }
+  /** The step has no `github` block. */
+  | { status: "not_configured" }
+  /** The step has a `github` block without `renew: true`. */
+  | { status: "renewal_disabled" }
+  | { status: "execution_inactive" }
+  | { status: "unavailable" };
 export interface ExecutionAuthority {
   materialize(input: ExecutionAuthorityMaterialization): Promise<MaterializedExecutionAuthority>;
+  /**
+   * Returns a GitHub token for a running execution whose step opted into `renew`. It mints
+   * exactly the materialized grant and registers the token as a lease of the execution.
+   */
+  renewGitHubToken(executionId: string): Promise<GitHubTokenRenewal>;
   canResume(input: ExecutionAuthorityMaterialization): Promise<boolean>;
   recover(): Promise<void>;
   onExecutionTerminal(executionId: string): Promise<void>;
@@ -113,13 +140,28 @@ export function createExecutionAuthority(
             "Execution credentials are no longer available",
           );
         await assertActive();
-        return { env: existing.env };
+        if (existing.github?.renew !== true) return { env: existing.env };
+        // A fresh agent process can start with a current token instead of the spawn-time one.
+        const renewed = await renewGitHubToken(input.executionId);
+        if (renewed.status === "execution_inactive")
+          throw terminalExecutionError(input.executionId);
+        if (renewed.status !== "issued")
+          throw authorityError(
+            "execution_credentials_unavailable",
+            "Execution credentials are no longer available",
+          );
+        return { env: { ...existing.env, GH_TOKEN: renewed.token } };
       }
-      const register = async (credential: ConnectionTokenLease, durationMs?: number) => {
+      const register = async (
+        credential: ConnectionTokenLease,
+        durationMs?: number,
+        source?: ExecutionCredentialLease["source"],
+      ) => {
         const lease: ExecutionCredentialLease = {
           id: randomUUID(),
           executionId: input.executionId,
           ...credential,
+          ...(source === undefined ? {} : { source }),
           deadlineAt: Math.min(
             credential.expiresAt,
             durationMs === undefined ? credential.expiresAt : clock.now() + durationMs,
@@ -171,23 +213,37 @@ export function createExecutionAuthority(
           ),
         ),
       );
+      let grant: ExecutionGitHubGrant | undefined;
       if (input.github) {
         if (!options.githubAuthority)
           throw authorityError(
             "github_authority_unavailable",
             "GitHub step authority is unavailable",
           );
-        const github = await options.githubAuthority.mint({
+        // Renewal re-mints this resolved grant, never a re-evaluation of the trigger.
+        grant = {
           projectId: input.projectId,
-          connectionSlug: input.github.connection,
-          repositories: repositoriesForAuthority(input.github, input.triggerContext),
-          permissions: input.github.permissions,
+          connection: input.github.connection,
+          repositories: [...repositoriesForAuthority(input.github, input.triggerContext)],
+          permissions: { ...input.github.permissions },
+          durationMs: input.github.durationMs,
+          renew: input.github.renew === true,
+        };
+        const github = await options.githubAuthority.mint({
+          projectId: grant.projectId,
+          connectionSlug: grant.connection,
+          repositories: grant.repositories,
+          permissions: grant.permissions,
         });
         await register(
           { provider: "github", token: github.token, expiresAt: github.expiresAt },
-          input.github.durationMs,
+          grant.durationMs,
+          "step_github",
         );
-        Object.assign(env, githubEnvironment(github.botUserId, github.botLogin, github.token));
+        Object.assign(
+          env,
+          githubEnvironment(github.botUserId, github.botLogin, github.token, grant.renew),
+        );
       }
       await assertActive();
       // A concurrent launch may have won. Keep its environment and revoke only our unused tokens.
@@ -195,6 +251,7 @@ export function createExecutionAuthority(
         executionId: input.executionId,
         env,
         leaseIds: ownedLeases,
+        ...(grant === undefined ? {} : { github: grant }),
       });
       const unused = ownedLeases.filter((id) => !committed.leaseIds.includes(id));
       await releaseOwned(input.executionId, unused);
@@ -235,9 +292,13 @@ export function createExecutionAuthority(
     const record = await store.read(input.executionId);
     if (!record) return false;
     const leases = await store.leases(input.executionId);
-    const valid = record.leaseIds.every((id) =>
-      leases.some((lease) => lease.id === id && !lease.revoking && lease.deadlineAt > clock.now()),
-    );
+    const renewable = record.github?.renew === true;
+    const valid = record.leaseIds.every((id) => {
+      const lease = leases.find((item) => item.id === id);
+      // A renewing step outlives its spawn-time token; the helper pulls a current one.
+      if (renewable && (lease === undefined || lease.source === "step_github")) return true;
+      return lease !== undefined && !lease.revoking && lease.deadlineAt > clock.now();
+    });
     if (valid) for (const lease of leases) schedule(lease);
     return valid;
   }
@@ -268,6 +329,69 @@ export function createExecutionAuthority(
         schedule(lease);
       }
     }
+  }
+
+  async function renewGitHubToken(executionId: string): Promise<GitHubTokenRenewal> {
+    if (stopped) return { status: "unavailable" };
+    let terminalLease: ExecutionCredentialLease | undefined;
+    const isActive = async () =>
+      !stopped &&
+      pending.get(executionId)?.terminal !== true &&
+      (await options.isExecutionActive(executionId));
+    const result = await options.database.withAdvisoryLock(
+      `execution-github-renewal:${executionId}`,
+      async (): Promise<GitHubTokenRenewal> => {
+        if (!(await isActive())) return { status: "execution_inactive" };
+        const record = await store.read(executionId);
+        if (record?.github === undefined) return { status: "not_configured" };
+        const grant = record.github;
+        if (!grant.renew) return { status: "renewal_disabled" };
+        if (!options.githubAuthority) return { status: "unavailable" };
+        const now = clock.now();
+        const newest = (await store.leases(executionId))
+          .filter((lease) => lease.source === "step_github" && !lease.revoking)
+          .sort((left, right) => right.deadlineAt - left.deadlineAt)[0];
+        // A step whose duration is shorter than the margin would mint on every Git call.
+        const margin = Math.min(GITHUB_RENEWAL_MARGIN_MS, grant.durationMs / 2);
+        if (newest !== undefined && newest.deadlineAt - now > margin) {
+          return { status: "issued", token: newest.token, expiresAt: newest.deadlineAt };
+        }
+        const github = await options.githubAuthority.mint({
+          projectId: grant.projectId,
+          connectionSlug: grant.connection,
+          repositories: grant.repositories,
+          permissions: grant.permissions,
+        });
+        const lease: ExecutionCredentialLease = {
+          id: randomUUID(),
+          executionId,
+          provider: "github",
+          token: github.token,
+          expiresAt: github.expiresAt,
+          deadlineAt: Math.min(github.expiresAt, clock.now() + grant.durationMs),
+          revoking: false,
+          attempts: 0,
+          nextAttemptAt: 0,
+          source: "step_github",
+        };
+        // Registration completes durably before the token leaves the Hub.
+        try {
+          await store.saveLease(lease);
+        } catch (error) {
+          await revokeToken(lease);
+          throw error;
+        }
+        schedule(lease);
+        if (!(await isActive())) {
+          terminalLease = lease;
+          return { status: "execution_inactive" };
+        }
+        return { status: "issued", token: lease.token, expiresAt: lease.deadlineAt };
+      },
+    );
+    // Revocation takes its own lock; do not hold the renewal lock across it.
+    if (terminalLease !== undefined) await release(terminalLease, true);
+    return result;
   }
 
   async function onExecutionTerminal(executionId: string): Promise<void> {
@@ -390,6 +514,7 @@ export function createExecutionAuthority(
 
   return {
     materialize,
+    renewGitHubToken,
     canResume,
     recover,
     onExecutionTerminal,
@@ -439,6 +564,7 @@ function githubEnvironment(
   botUserId: number,
   botLogin: string,
   token: string,
+  renew: boolean,
 ): Record<string, string> {
   return {
     GH_TOKEN: token,
@@ -452,7 +578,7 @@ function githubEnvironment(
     GIT_CONFIG_KEY_3: "url.https://github.com/.insteadOf",
     GIT_CONFIG_VALUE_3: "ssh://git@github.com/",
     GIT_CONFIG_KEY_4: "credential.https://github.com.helper",
-    GIT_CONFIG_VALUE_4: "!gh auth git-credential",
+    GIT_CONFIG_VALUE_4: renew ? GITHUB_RENEWING_CREDENTIAL_HELPER : "!gh auth git-credential",
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_TERMINAL_PROMPT: "0",

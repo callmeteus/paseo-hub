@@ -338,6 +338,41 @@ describe("workflow compiler", () => {
     assert.deepEqual(parseCompiledHubConfig(compiled), compiled);
   });
 
+  it("compiles an explicit GitHub renewal opt-in and omits it otherwise", () => {
+    const raw = configuration();
+    const step = raw.triggers[0]!.steps[0]!;
+    Reflect.set(step, "github", {
+      connection: "getpaseo-github",
+      repositories: ["getpaseo/paseo"],
+      duration: "30m",
+      renew: true,
+    });
+    const renewing = compileHubConfig(raw);
+    assert.deepEqual(renewing.triggers[0]?.steps[0]?.github, {
+      connection: "getpaseo-github",
+      repositories: ["getpaseo/paseo"],
+      permissions: { contents: "read" },
+      durationMs: 30 * 60 * 1000,
+      renew: true,
+    });
+    assert.deepEqual(parseCompiledHubConfig(renewing), renewing);
+
+    Reflect.set(step, "github", {
+      connection: "getpaseo-github",
+      repositories: ["getpaseo/paseo"],
+      renew: false,
+    });
+    const github = compileHubConfig(raw).triggers[0]?.steps[0]?.github;
+    assert.equal(github !== undefined && "renew" in github, false);
+
+    Reflect.set(step, "github", {
+      connection: "getpaseo-github",
+      repositories: ["getpaseo/paseo"],
+      renew: "yes",
+    });
+    assert.throws(() => compileHubConfig(raw));
+  });
+
   it("uses only the GitHub event repository when a GitHub step omits repositories", () => {
     const raw = configuration();
     const step = raw.triggers[0]!.steps[0]!;

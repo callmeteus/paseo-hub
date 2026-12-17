@@ -2546,6 +2546,15 @@ export function buildAgentEnv(
       `/agent-executions/${encodeURIComponent(hubExecutionEnv.executionId)}/outputs`,
       hubExecutionEnv.publicBaseUrl,
     ).toString(),
+    // Read by the renewing Git credential helper the authority installs for `github.renew`.
+    ...(intent.github?.renew === true
+      ? {
+          PASEO_HUB_GITHUB_TOKEN_URL: new URL(
+            `/agent-executions/${encodeURIComponent(hubExecutionEnv.executionId)}/github-token`,
+            hubExecutionEnv.publicBaseUrl,
+          ).toString(),
+        }
+      : {}),
   };
 }
 

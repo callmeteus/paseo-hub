@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import type { CompiledGitHubAuthority } from "../config/github-authority.js";
 import type { CreateExecutionAuthorityOptions, ExecutionAuthorityClock } from "./index.js";
-import { createExecutionAuthority as createProductionExecutionAuthority } from "./index.js";
+import {
+  createExecutionAuthority as createProductionExecutionAuthority,
+  GITHUB_RENEWING_CREDENTIAL_HELPER,
+} from "./index.js";
 
 function createExecutionAuthority(
   options: Omit<CreateExecutionAuthorityOptions, "isExecutionActive" | "database"> &
@@ -848,6 +851,176 @@ describe("Hub execution authority", () => {
     await assert.rejects(materialization, /stopped/);
     assert.deepEqual(mint.revoked, ["scoped-token-1"]);
     assert.deepEqual(await database.executionAuthority.leases(), []);
+  });
+});
+
+describe("GitHub token renewal", () => {
+  const renewing = {
+    connection: "getpaseo-github",
+    repositories: ["getpaseo/paseo", "getpaseo/hub"],
+    permissions: { contents: "write", pull_requests: "write" },
+    durationMs: 60 * 60 * 1000,
+    renew: true,
+  } satisfies CompiledGitHubAuthority;
+
+  function renewalFixture(active: { value: boolean } = { value: true }) {
+    const clock = new TestClock();
+    const mint = githubAuthorityFake(() => clock.now());
+    const database = createMemoryDatabase();
+    const options = {
+      connectionsForProject: () => async () => "unused",
+      githubAuthority: mint,
+      clock,
+      database,
+      isExecutionActive: async () => active.value,
+    };
+    return { clock, mint, database, options, authority: createExecutionAuthority(options) };
+  }
+
+  function materialize(
+    authority: ReturnType<typeof createExecutionAuthority>,
+    github: CompiledGitHubAuthority | null = renewing,
+    executionId = "execution-renew",
+  ) {
+    return authority.materialize({
+      executionId,
+      projectId: "project-1",
+      triggerContext: { provider: "manual" },
+      ...(github === null ? { env: { STATIC: "value" } } : { github }),
+    });
+  }
+
+  it("installs the renewing credential helper only for a step that opted in", async () => {
+    const { authority } = renewalFixture();
+    const renewed = await materialize(authority);
+    assert.equal(renewed.env["GIT_CONFIG_VALUE_4"], GITHUB_RENEWING_CREDENTIAL_HELPER);
+    assert.equal(renewed.env["GH_TOKEN"], "scoped-token-1");
+    const plain = await materialize(authority, { ...renewing, renew: undefined }, "plain");
+    assert.equal(plain.env["GIT_CONFIG_VALUE_4"], "!gh auth git-credential");
+  });
+
+  it("returns the current token until it nears its deadline, then mints the same grant", async () => {
+    const { authority, clock, mint, database } = renewalFixture();
+    await materialize(authority);
+    const startedAt = clock.now();
+
+    await clock.advance(30 * 60 * 1000);
+    assert.deepEqual(await authority.renewGitHubToken("execution-renew"), {
+      status: "issued",
+      token: "scoped-token-1",
+      expiresAt: startedAt + 60 * 60 * 1000,
+    });
+    assert.equal(mint.inputs.length, 1);
+
+    await clock.advance(21 * 60 * 1000);
+    assert.deepEqual(await authority.renewGitHubToken("execution-renew"), {
+      status: "issued",
+      token: "scoped-token-2",
+      expiresAt: clock.now() + 60 * 60 * 1000,
+    });
+    assert.deepEqual(await authority.renewGitHubToken("execution-renew"), {
+      status: "issued",
+      token: "scoped-token-2",
+      expiresAt: clock.now() + 60 * 60 * 1000,
+    });
+    assert.deepEqual(mint.inputs, [
+      {
+        projectId: "project-1",
+        connectionSlug: "getpaseo-github",
+        repositories: ["getpaseo/paseo", "getpaseo/hub"],
+        permissions: { contents: "write", pull_requests: "write" },
+      },
+      {
+        projectId: "project-1",
+        connectionSlug: "getpaseo-github",
+        repositories: ["getpaseo/paseo", "getpaseo/hub"],
+        permissions: { contents: "write", pull_requests: "write" },
+      },
+    ]);
+
+    // The spawn-time token still ends at its own deadline; the renewed one stays live.
+    await clock.advance(9 * 60 * 1000);
+    assert.deepEqual(
+      (await database.executionAuthority.leases("execution-renew")).map((lease) => lease.token),
+      ["scoped-token-2"],
+    );
+  });
+
+  it("mints a single token for concurrent renewal requests", async () => {
+    const { authority, clock, mint } = renewalFixture();
+    await materialize(authority);
+    await clock.advance(55 * 60 * 1000);
+    const results = await Promise.all([
+      authority.renewGitHubToken("execution-renew"),
+      authority.renewGitHubToken("execution-renew"),
+    ]);
+    assert.deepEqual(
+      results.map((result) => (result.status === "issued" ? result.token : result.status)),
+      ["scoped-token-2", "scoped-token-2"],
+    );
+    assert.equal(mint.inputs.length, 2);
+  });
+
+  it("refuses a step without renewal, without GitHub authority, or after the execution ends", async () => {
+    const active = { value: true };
+    const { authority, mint } = renewalFixture(active);
+    await materialize(authority, { ...renewing, renew: undefined }, "no-renew");
+    await materialize(authority, null, "no-github");
+    await materialize(authority, renewing, "ended");
+
+    assert.deepEqual(await authority.renewGitHubToken("no-renew"), {
+      status: "renewal_disabled",
+    });
+    assert.deepEqual(await authority.renewGitHubToken("no-github"), { status: "not_configured" });
+    active.value = false;
+    assert.deepEqual(await authority.renewGitHubToken("ended"), {
+      status: "execution_inactive",
+    });
+    assert.equal(mint.inputs.length, 2);
+  });
+
+  it("revokes every renewed token when the execution reaches a terminal state", async () => {
+    const { authority, clock, mint } = renewalFixture();
+    await materialize(authority);
+    await clock.advance(55 * 60 * 1000);
+    await authority.renewGitHubToken("execution-renew");
+    await clock.advance(55 * 60 * 1000);
+    await authority.renewGitHubToken("execution-renew");
+
+    await authority.onExecutionTerminal("execution-renew");
+    // The spawn-time token already expired at its deadline; both renewed tokens are revoked.
+    assert.deepEqual(mint.revoked.toSorted(), ["scoped-token-2", "scoped-token-3"]);
+    assert.deepEqual(await authority.renewGitHubToken("execution-renew"), {
+      status: "not_configured",
+    });
+  });
+
+  it("keeps a renewing execution resumable across a Hub restart after its first token ends", async () => {
+    const { options, clock, mint } = renewalFixture();
+    const first = createExecutionAuthority(options);
+    const input = {
+      executionId: "execution-renew",
+      projectId: "project-1",
+      triggerContext: { provider: "manual" },
+      github: renewing,
+    };
+    await first.materialize(input);
+    await clock.advance(60 * 60 * 1000);
+    assert.deepEqual(await options.database.executionAuthority.leases("execution-renew"), []);
+    await first.stop();
+
+    const restarted = createExecutionAuthority(options);
+    await restarted.recover();
+    assert.equal(await restarted.canResume(input), true);
+    assert.equal(
+      await restarted.canResume({ ...input, github: { ...renewing, renew: undefined } }),
+      true,
+    );
+    const renewed = await restarted.renewGitHubToken("execution-renew");
+    assert.equal(renewed.status === "issued" ? renewed.token : renewed.status, "scoped-token-2");
+    const relaunch = await restarted.materialize(input);
+    assert.equal(relaunch.env["GH_TOKEN"], "scoped-token-2");
+    assert.equal(mint.inputs.length, 2);
   });
 });
 

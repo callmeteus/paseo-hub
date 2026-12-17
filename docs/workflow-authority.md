@@ -57,13 +57,28 @@ Positive shorter durations are supported; Hub revokes the token at the lease
 deadline and always revokes it when the execution reaches a terminal state.
 Durations above `1h` are rejected.
 
+`renew: true` (default `false`) lets a run outlive one token. The agent environment is
+fixed at spawn, so renewal is pulled: Git asks
+`POST /agent-executions/{executionId}/github-token` with the execution completion token
+(`PASEO_HUB_EXECUTION_TOKEN`). Hub returns the newest token of the step while it has more
+than 10 minutes (or half of `duration`, if shorter) before its deadline, and otherwise mints a
+new one under a per-execution lock. Renewal mints exactly the connection, repositories and
+permissions resolved at materialization, only while the execution is active, and registers
+every renewed token as a lease of the execution, so terminal revocation covers it. With
+`renew`, `duration` caps each token, not the execution. The door answers `404` without a
+`github` block, `403` without `renew`, and `409` once the execution is not live; with
+`Accept: text/plain` it returns the bare token, otherwise `{ token, expiresAt }`.
+
 If the block is absent, Hub does not mint a GitHub token and does not add
 `GH_TOKEN` or Git environment variables, regardless of the trigger provider.
 When present, the selected step receives only ordinary environment variables:
 
 - `GH_TOKEN` with the fresh restricted installation token;
 - indexed `GIT_CONFIG_*` entries for the bot identity, HTTPS rewriting of both
-  supported SSH GitHub URL forms, and `!gh auth git-credential`;
+  supported SSH GitHub URL forms, and `!gh auth git-credential`. With `renew`, the helper
+  is an inline POSIX `sh` function that fetches the token from `PASEO_HUB_GITHUB_TOKEN_URL`
+  with `curl` and falls back to `gh auth git-credential` when the call fails. `GH_TOKEN`
+  stays the spawn-time token, so `gh` itself stops working after that token's deadline;
 - `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, and
   `GIT_TERMINAL_PROMPT=0`.
 
@@ -82,7 +97,9 @@ reattaches the same agent and restores lease deadlines and pending revocation wo
 the Hub process does not end an execution or revoke its credentials.
 
 Completion, cancellation, and the original lease deadline still require revocation. Recovery
-does not mint replacement credentials or extend deadlines. If Hub is unavailable at a shorter
+does not mint replacement credentials or extend deadlines. The resolved GitHub grant is stored
+with the authority record, so a step with `renew` stays resumable after its first token ends
+and keeps renewing after a restart. If Hub is unavailable at a shorter
 lease deadline, it reconciles overdue revocation when it returns; upstream expiry remains the
 maximum token lifetime. Revocation failures remain durable and retry until upstream expiry.
 

@@ -8,6 +8,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "../components/ui/dropdown-menu.js";
+import { CheckboxField } from "../components/app/checkbox-field.js";
 import { Combobox, type ComboboxOption } from "../components/app/combobox.js";
 import { FormField } from "../components/app/form-field.js";
 import { SegmentedControl } from "../components/app/segmented-control.js";
@@ -617,6 +618,13 @@ function AgentReactionFields({
             value={reaction.githubDuration}
             onChange={(githubDuration) => onChange({ githubDuration })}
             required
+          />
+          <CheckboxField
+            id={`reaction-${reaction.id}-github-renew`}
+            label="Renew the GitHub token while the run is active"
+            description="Same repositories and permissions; each token keeps the lifetime above."
+            checked={reaction.githubRenew}
+            onChange={(githubRenew) => onChange({ githubRenew })}
           />
         </div>
       ) : null}

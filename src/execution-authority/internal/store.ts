@@ -10,12 +10,25 @@ export interface ExecutionCredentialLease {
   revoking: boolean;
   attempts: number;
   nextAttemptAt: number;
+  /** Set on tokens minted for the step `github` block, initial or renewed. */
+  source?: "step_github" | undefined;
+}
+
+/** Exactly what the step `github` block was granted at materialization; renewal mints this, no more. */
+export interface ExecutionGitHubGrant {
+  projectId: string;
+  connection: string;
+  repositories: string[];
+  permissions: Record<string, "read" | "write" | "admin">;
+  durationMs: number;
+  renew: boolean;
 }
 
 export interface ExecutionAuthorityRecord {
   executionId: string;
   env: Record<string, string>;
   leaseIds: string[];
+  github?: ExecutionGitHubGrant | undefined;
 }
 
 export interface ExecutionAuthorityStore {

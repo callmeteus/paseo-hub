@@ -116,6 +116,24 @@ describe("trigger form YAML bridge", () => {
     expect(value.on["slack.mention"]?.filters?.channels).toEqual(["engineering"]);
   });
 
+  test("keeps and toggles the GitHub renewal opt-in through the form", () => {
+    const renewing = ADVANCED.replace(
+      "    repositories: [paseo/hub]\n",
+      "    repositories: [paseo/hub]\n    renew: true\n",
+    );
+    const projection = projectTriggerForm(renewing);
+    if (projection.status !== "editable") throw new Error(projection.reason);
+    expect(projection.value.githubRenew).toBe(true);
+    const kept = patchTriggerYaml(renewing, { ...projection.value, cwd: "/other" });
+    expect(
+      singleAgentRun(TriggerDocumentSchema.parse(parseDocument(kept).toJS()).run).github?.renew,
+    ).toBe(true);
+    const cleared = patchTriggerYaml(renewing, { ...projection.value, githubRenew: false });
+    expect(
+      singleAgentRun(TriggerDocumentSchema.parse(parseDocument(cleared).toJS()).run).github,
+    ).toEqual({ connection: "company-github", repositories: ["paseo/hub"] });
+  });
+
   test("edits provider options without touching thinking selection", () => {
     const projection = projectTriggerForm(ADVANCED);
     if (projection.status !== "editable") throw new Error(projection.reason);
@@ -614,6 +632,7 @@ run:
       githubRepositories: "",
       githubPermissions: "",
       githubDuration: "1h",
+      githubRenew: false,
       prompt: textInstructions("Handle it."),
       slackAgent: blankSlackAgentDraft(),
       guardrails: [],
@@ -661,6 +680,7 @@ run:
       githubRepositories: "",
       githubPermissions: "",
       githubDuration: "1h",
+      githubRenew: false,
       prompt: textInstructions("${{ paseo.prompt }}"),
       slackAgent: blankSlackAgentDraft(),
       guardrails: [],

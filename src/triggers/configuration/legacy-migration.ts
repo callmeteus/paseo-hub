@@ -181,6 +181,7 @@ function singleRunDocument(
                 : { repositories: [...step.github.repositories] }),
               permissions: { ...step.github.permissions },
               duration: duration(step.github.durationMs),
+              ...(step.github.renew === true ? { renew: true } : {}),
             },
           }),
       ...(step.output === undefined

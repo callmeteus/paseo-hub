@@ -3,8 +3,12 @@ import { describe, it } from "vitest";
 import type { LaunchMachineIntent } from "../dispatcher/launch-machine-intent.js";
 import { buildAgentEnv } from "./lifecycle.js";
 
-function intentWith(env?: Readonly<Record<string, string>>): LaunchMachineIntent {
+function intentWith(
+  env?: Readonly<Record<string, string>>,
+  github?: LaunchMachineIntent["github"],
+): LaunchMachineIntent {
   return {
+    ...(github === undefined ? {} : { github }),
     kind: "launch_machine",
     organizationId: "org-1",
     projectId: "project-1",
@@ -61,6 +65,28 @@ describe("agent environment", () => {
     assert.equal(
       env["PASEO_HUB_EXECUTION_OUTPUTS_URL"],
       `https://hub.example.test/agent-executions/${execution.executionId}/outputs`,
+    );
+  });
+
+  it("adds the GitHub token door only for a step that opted into renewal", () => {
+    const github = {
+      connection: "getpaseo-github",
+      repositories: ["getpaseo/paseo"],
+      permissions: { contents: "write" as const },
+      durationMs: 60 * 60 * 1000,
+    };
+    assert.equal(
+      buildAgentEnv(intentWith(undefined, github), {}, execution)["PASEO_HUB_GITHUB_TOKEN_URL"],
+      undefined,
+    );
+    const env = buildAgentEnv(
+      intentWith(undefined, { ...github, renew: true }),
+      { PASEO_HUB_GITHUB_TOKEN_URL: "https://stale.example.test/token" },
+      execution,
+    );
+    assert.equal(
+      env["PASEO_HUB_GITHUB_TOKEN_URL"],
+      `https://hub.example.test/agent-executions/${execution.executionId}/github-token`,
     );
   });
 });

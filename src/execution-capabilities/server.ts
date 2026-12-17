@@ -8,6 +8,7 @@ import {
   verifyAgentExecutionCompletionToken,
 } from "../agent-executions/completion-token.js";
 import type { AgentExecutionRecord, Database } from "../db/types.js";
+import type { GitHubTokenRenewal as ExecutionGitHubTokenRenewal } from "../execution-authority/index.js";
 import { registerResponseLifecycle } from "../http/response-lifecycle.js";
 import { reportFailure, withReference } from "../failures/index.js";
 import {
@@ -56,6 +57,14 @@ export interface ExecutionCapabilityServer {
    * process can never reach an output the run could not.
    */
   handleOutput(request: Request, executionId: string, type: string): Promise<Response>;
+  /**
+   * Returns a current GitHub token for a running execution whose step set `github.renew`.
+   *
+   * The agent environment is fixed at spawn, so the Git credential helper pulls renewed
+   * tokens here with the same execution-scoped bearer token as the output door. The
+   * response carries the token; never log it.
+   */
+  handleGitHubToken(request: Request, executionId: string): Promise<Response>;
 }
 
 interface ExecutionCapabilityOptions {
@@ -72,6 +81,8 @@ interface ExecutionCapabilityOptions {
   now?: () => Date;
   /** Re-arms the in-process timer after the hard deadline row is cleared. */
   onHardDeadlineCleared?: (execution: AgentExecutionRecord) => void;
+  /** Absent when the Hub has no execution authority; the door then answers 503. */
+  renewGitHubToken?: (executionId: string) => Promise<ExecutionGitHubTokenRenewal>;
 }
 
 export function createExecutionCapabilityServer(
@@ -264,7 +275,63 @@ export function createExecutionCapabilityServer(
       }
       return Response.json({ ok: true }, { status: 202 });
     },
+    async handleGitHubToken(request, executionId) {
+      const token = readBearerToken(request.headers.get("authorization") ?? undefined);
+      const execution = await authenticateExecution(options.database, executionId, token);
+      if (execution === undefined) return Response.json({ error: "unauthorized" }, { status: 401 });
+      if (execution.status !== "spawning" && execution.status !== "running") {
+        return Response.json({ error: "execution_not_live" }, { status: 409 });
+      }
+      if (options.renewGitHubToken === undefined) {
+        return Response.json({ error: "github_authority_unavailable" }, { status: 503 });
+      }
+      let renewal: ExecutionGitHubTokenRenewal;
+      try {
+        renewal = await options.renewGitHubToken(execution.id);
+      } catch (error) {
+        const failure = reportFailure(error, {
+          operation: "execution_capability.github_token",
+          component: "execution_capabilities",
+          executionId,
+        });
+        return Response.json(
+          { error: "github_token_unavailable", reference: failure.requestId },
+          { status: 502 },
+        );
+      }
+      if (renewal.status !== "issued") {
+        const refusal = GITHUB_TOKEN_REFUSALS[renewal.status];
+        return Response.json({ error: refusal.error }, { status: refusal.status });
+      }
+      if (wantsPlainText(request.headers.get("accept"))) {
+        return new Response(renewal.token, {
+          status: 200,
+          headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+        });
+      }
+      return Response.json(
+        { token: renewal.token, expiresAt: new Date(renewal.expiresAt).toISOString() },
+        { headers: { "cache-control": "no-store" } },
+      );
+    },
   };
+}
+
+const GITHUB_TOKEN_REFUSALS: Record<
+  Exclude<ExecutionGitHubTokenRenewal["status"], "issued">,
+  { error: string; status: number }
+> = {
+  not_configured: { error: "github_authority_not_configured", status: 404 },
+  renewal_disabled: { error: "github_renewal_disabled", status: 403 },
+  execution_inactive: { error: "execution_not_live", status: 409 },
+  unavailable: { error: "github_authority_unavailable", status: 503 },
+};
+
+/** The Git credential helper asks for the bare token so it needs no JSON parser. */
+function wantsPlainText(accept: string | null): boolean {
+  return (accept ?? "")
+    .split(",")
+    .some((item) => item.split(";")[0]?.trim().toLowerCase() === "text/plain");
 }
 
 function isArgumentRecord(value: unknown): value is Record<string, unknown> {

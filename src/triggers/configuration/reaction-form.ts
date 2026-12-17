@@ -47,6 +47,8 @@ export interface AgentFields {
   githubRepositories: string;
   githubPermissions: string;
   githubDuration: string;
+  /** `github.renew`. */
+  githubRenew: boolean;
   prompt: InstructionDraft[];
   maxRuntime: string;
   idleTimeout: string;
@@ -549,6 +551,7 @@ function agentFieldsFromReaction(
         ? ""
         : JSON.stringify(reaction.github.permissions, null, 2),
     githubDuration: reaction.github?.duration ?? "",
+    githubRenew: reaction.github?.renew === true,
     prompt: projectInstructions(reaction.prompt),
     maxRuntime: reaction.max_runtime,
     idleTimeout: reaction.idle_timeout,
@@ -570,6 +573,7 @@ function blankAgentFields(): AgentFields {
     githubRepositories: "",
     githubPermissions: "",
     githubDuration: "",
+    githubRenew: false,
     prompt: textInstructions(""),
     maxRuntime: "2h",
     idleTimeout: "10m",
@@ -616,6 +620,7 @@ function blankAgent(existing: readonly ReactionFlow.Reaction[]): ReactionFlow.Ag
     githubRepositories: "",
     githubPermissions: "",
     githubDuration: "",
+    githubRenew: false,
     providerOptions: "",
     outputs: [],
   };
@@ -896,6 +901,8 @@ function applyPatch(reaction: ReactionFlow.Reaction, patch: object): ReactionFlo
   if (isSlackAgentDraft(slackAgent)) next.slackAgent = slackAgent;
   const outputs = ownValue(patch, "outputs");
   if (isOutputDraftList(outputs)) next.outputs = outputs;
+  const githubRenew = ownValue(patch, "githubRenew");
+  if (typeof githubRenew === "boolean") next.githubRenew = githubRenew;
   for (const field of [
     "agent",
     "mode",
@@ -1017,6 +1024,7 @@ function githubAuthority(reaction: ReactionFlow.Agent): Record<string, unknown> 
     ...(repositories.length === 0 ? {} : { repositories }),
     ...(permissions === undefined ? {} : { permissions }),
     ...(duration.length === 0 ? {} : { duration }),
+    ...(reaction.githubRenew ? { renew: true } : {}),
   };
 }
 
