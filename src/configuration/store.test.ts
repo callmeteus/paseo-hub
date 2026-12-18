@@ -388,6 +388,81 @@ describe("ProjectConfigurationStore resource compilation", () => {
     });
   });
 
+  it("rejects a slack.post connection that does not exist in the organization", async () => {
+    const database = createMemoryDatabase();
+    await enrollTestDaemon(database);
+    database.organizationConnectionUsage = () =>
+      Promise.resolve({
+        github: [],
+        slack: [
+          {
+            id: "00000000-0000-4000-8000-000000000010",
+            organizationId: "org_1",
+            slug: "slack-t0959u3jjtb",
+            teamId: "T0959U3JJTB",
+            teamName: "Acme",
+            botUserId: "UBOT",
+            botAccessToken: "xoxb-token",
+            scopes: ["chat:write"],
+            providerApplicationId: "A1",
+          },
+        ],
+        discord: [],
+        linear: [],
+        telegram: [],
+      });
+    const project = await database.createProject({
+      organizationId: "org_1",
+      name: "Slack post project",
+      slug: "slack-post-project",
+      createdByUserId: "user-1",
+    });
+    const store = new ProjectConfigurationStore(database, project.id);
+    const configuration = (connection: string) => ({
+      environments: [{ name: "runner", kind: "daemon", daemon: TEST_DAEMON_SLUG, cwd: "/repo" }],
+      triggers: [
+        {
+          name: "report",
+          on: "manual.run",
+          max_runtime: "1h",
+          filters: { from_users: ["*"] },
+          steps: [
+            {
+              id: "run",
+              environment: "runner",
+              max_runtime: "30m",
+              idle_timeout: "5m",
+              agent: { provider: "test", mode: "default" },
+              prompt: [{ text: "Post the report" }],
+              allow_outputs: [{ type: "slack.post", max: 2, connection, channel: "C0BTRPZ54H5" }],
+            },
+          ],
+        },
+      ],
+    });
+
+    const missing = await store.insertManualBundleRevision({
+      files: configurationBundleFixture(dump(configuration("slack-missing"))),
+      userId: "user-1",
+    });
+    assert.deepEqual(missing.validationErrors, {
+      formErrors: [],
+      issues: [
+        {
+          path: [".paseo/workflows/report.yml", "steps", "run", "allow_outputs", "slack.post"],
+          message:
+            'connection "slack-missing" does not match any Slack connection (connected: slack-t0959u3jjtb "Acme")',
+        },
+      ],
+    });
+
+    const known = await store.insertManualBundleRevision({
+      files: configurationBundleFixture(dump(configuration("slack-t0959u3jjtb"))),
+      userId: "user-1",
+    });
+    assert.equal(known.validationErrors, null);
+  });
+
   it("reports an unknown Discord slug with the connected guild candidates", async () => {
     const database = createMemoryDatabase();
     await enrollTestDaemon(database);

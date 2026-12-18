@@ -45,6 +45,7 @@ import {
 } from "../triggers/slack/text-filter.js";
 import { GuardrailsSchema, type Guardrail } from "../workflows/guardrails.js";
 import { SlackAgentBlockSchema, type SlackAgentBlock } from "../triggers/slack/agent-block.js";
+import { outputDestinationIssues } from "../triggers/slack/post-destination.js";
 import { LocaleSchema, type Locale } from "../i18n/messages.js";
 import {
   CompiledRuntimeWarningSchema,
@@ -55,6 +56,7 @@ import {
 
 const IDENTIFIER = /^[a-z][a-z0-9_-]*$/u;
 const EVENT_NAME = /^[a-z][a-z0-9_-]*\.[a-z][a-z0-9_-]*$/u;
+const CONNECTION_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 /** `slack.reply`, or a surface output such as `slack.agent.stage`. */
 const OUTPUT_TYPE = /^[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*){1,2}$/u;
 const DURATION = /^([1-9][0-9]*)(ms|s|m|h)$/u;
@@ -121,9 +123,20 @@ const AllowOutputSchema = z
       })
       .strict()
       .optional(),
+    /** `slack.post` only: slug of the Slack connection that posts. */
+    connection: z.string().regex(CONNECTION_SLUG).optional(),
+    /** `slack.post` only: id of the channel it posts to. */
+    channel: z.string().min(1).optional(),
   })
   .strict()
   .superRefine((output, context) => {
+    for (const issue of outputDestinationIssues(output.type, output)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [...issue.path],
+        message: issue.message,
+      });
+    }
     if (output.max === 0) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
@@ -510,6 +523,10 @@ export interface CompiledStep {
     required: boolean;
     args_limit?: Record<string, number> | undefined;
     contract?: { required: readonly string[]; stateEnum: readonly string[] } | undefined;
+    /** `slack.post` only: slug of the Slack connection that posts. */
+    connection?: string | undefined;
+    /** `slack.post` only: id of the channel it posts to. */
+    channel?: string | undefined;
   }[];
   /** Present when this step opted into the Slack agent surface. */
   slackAgent?: SlackAgentBlock | undefined;
@@ -753,6 +770,16 @@ const CompiledStepSchema: z.ZodType<CompiledStep> = z
           type: z.string().regex(OUTPUT_TYPE),
           max: z.number().int().positive().optional(),
           required: z.boolean().default(false),
+          args_limit: z.record(z.string(), z.number().int().positive()).optional(),
+          contract: z
+            .object({
+              required: z.array(z.string().min(1)).min(1),
+              stateEnum: z.array(z.string().min(1)).min(1),
+            })
+            .strict()
+            .optional(),
+          connection: z.string().regex(CONNECTION_SLUG).optional(),
+          channel: z.string().min(1).optional(),
         })
         .strict(),
     ),
@@ -1200,6 +1227,7 @@ function compileStep(
                 stateEnum: allowOutput.contract.state_enum,
               },
             },
+        outputDestination(allowOutput),
       ),
     ),
     autoArchive: step.auto_archive ?? false,
@@ -2080,6 +2108,22 @@ function validateTriggerLaunchSecurity(trigger: CompiledTrigger): void {
       `trigger ${trigger.name} requires a non-empty filters.from_users allowlist for externally sourced events`,
     );
   }
+}
+
+/**
+ * The connection and channel a `slack.post` grant fixes. Absent fields stay absent.
+ *
+ * @param output - One authored grant
+ * @returns The destination fields the author wrote
+ */
+function outputDestination(output: {
+  connection?: string | undefined;
+  channel?: string | undefined;
+}): { connection?: string; channel?: string } {
+  return {
+    ...(output.connection === undefined ? {} : { connection: output.connection }),
+    ...(output.channel === undefined ? {} : { channel: output.channel }),
+  };
 }
 
 function assertIdentifier(value: string, kind: string): void {

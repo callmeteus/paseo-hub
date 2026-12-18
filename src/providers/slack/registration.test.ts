@@ -9,6 +9,7 @@ import type {
   ConnectionAttemptRecord,
   StartConnectionAttemptInput,
 } from "../../db/types.js";
+import { OutputExecutorRegistry } from "../../execution-capabilities/outputs.js";
 import type { SlackBotClient } from "../../triggers/slack/client.js";
 import {
   SLACK_REQUIRED_BOT_SCOPES,
@@ -58,6 +59,7 @@ describe("Slack registration", () => {
         "slack.react",
         "slack.outcome_reaction",
         "slack.read_messages",
+        "slack.post",
         "slack.agent.stage",
         "slack.agent.tool",
         "slack.agent.say",
@@ -494,6 +496,77 @@ describe("Slack registration", () => {
       /not connected/u,
     );
     assert.deepEqual(requests, []);
+  });
+
+  it("offers slack.post to a scheduled run and posts to the channel the trigger fixed", async () => {
+    const database = createMemoryDatabase({
+      slackConnections: [
+        {
+          id: "11111111-1111-4111-8111-111111111111",
+          organizationId: "org",
+          slug: "slack-t0959u3jjtb",
+          teamId: "T0959U3JJTB",
+          teamName: "Acme",
+          botUserId: "UBOT",
+          botAccessToken: "xoxb-secret",
+          scopes: [...SLACK_REQUIRED_BOT_SCOPES],
+          providerApplicationId: "A1",
+        },
+      ],
+    });
+    const calls: { url: string; authorization: string | null; body: unknown }[] = [];
+    const registration = createSlackRegistration({
+      database,
+      auth: null,
+      applicationBaseUrl: "https://hub.test",
+      publicBaseUrl: "https://hub.test",
+      configuration: slackConfiguration(),
+      fetch: async (input, init) => {
+        calls.push({
+          url: requestUrl(input),
+          authorization: new Headers(init?.headers).get("authorization"),
+          body: JSON.parse(typeof init?.body === "string" ? init.body : "null"),
+        });
+        return Response.json({ ok: true, channel: "C0BTRPZ54H5", ts: "1700000001.000100" });
+      },
+    });
+    const registry = new OutputExecutorRegistry();
+    for (const output of registration.outputs) registry.register(output);
+    const declaration = {
+      type: "slack.post",
+      max: 6,
+      connection: "slack-t0959u3jjtb",
+      channel: "C0BTRPZ54H5",
+    };
+    const scheduled = { provider: "schedule" };
+
+    const materialized = registry.materialize(
+      [declaration, { type: "slack.reply", required: false }],
+      scheduled,
+    );
+    assert.deepEqual(
+      materialized.map((output) => [output.declaration.type, output.capability.tool.name]),
+      [["slack.post", "post"]],
+    );
+
+    const result = await registry.execute({
+      agentExecutionId: "scheduled-execution",
+      organizationId: "org",
+      toolType: "slack.post",
+      args: { content: "# Weekly report" },
+      outputContext: scheduled,
+      triggerContext: { provider: "schedule" },
+      declaration,
+    });
+
+    assert.deepEqual(calls, [
+      {
+        url: "https://slack.com/api/chat.postMessage",
+        authorization: "Bearer xoxb-secret",
+        body: { channel: "C0BTRPZ54H5", text: "*Weekly report*" },
+      },
+    ]);
+    assert.match(String(result), /1700000001\.000100/u);
   });
 });
 

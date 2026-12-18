@@ -74,9 +74,13 @@ export type Guardrail = z.infer<typeof GuardrailSchema>;
  * Hub tools that post into a Slack channel.
  *
  * The agent calls `hub.reply`; the output type on that call is `slack.reply`.
- * `slack.react` targets a channel too, so the same rails apply.
+ * `slack.react` targets a channel too, so the same rails apply. `slack.post`
+ * is handled on its own: its destination is the grant, not the output context.
  */
 const SLACK_POST_TOOL_TYPES: ReadonlySet<string> = new Set(["slack.reply", "slack.react"]);
+
+/** Output type of a post into the channel the trigger author fixed. */
+const SLACK_FIXED_CHANNEL_POST = "slack.post";
 
 export class GuardrailRefusal extends Error {
   readonly rail: string;
@@ -216,10 +220,23 @@ export function slackGuardrailCheck(input: {
   toolType: string;
   triggerContext: unknown;
   outputContext: unknown;
+  /** Arguments of the call. `slack.post` reads its `thread_ts`. */
+  args?: Record<string, unknown> | undefined;
+  /** The grant of the call. `slack.post` reads its fixed `channel`. */
+  declaration?: { channel?: string | undefined } | undefined;
 }): SlackGuardrailCheck {
   return {
     guardrails: input.guardrails,
-    action: slackAction(input.toolType, input.outputContext),
+    action:
+      input.toolType === SLACK_FIXED_CHANNEL_POST
+        ? {
+            kind: "slack.post",
+            destination: {
+              channelId: readId(input.declaration?.channel),
+              threadTs: readId(input.args?.["thread_ts"]),
+            },
+          }
+        : slackAction(input.toolType, input.outputContext),
     source: readSlackTriggerSource(input.triggerContext),
   };
 }

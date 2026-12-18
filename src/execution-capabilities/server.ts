@@ -40,6 +40,7 @@ import {
 import { SlackAgentSurfaceError } from "../triggers/slack/agent-surface.js";
 import { SlackOutboundTextError } from "../triggers/slack/outbound.js";
 import { SlackReadMessagesError } from "../triggers/slack/read-messages.js";
+import { SlackPostRefusal } from "../triggers/slack/post.js";
 import { GuardrailRefusal } from "../workflows/guardrails.js";
 import { message } from "../i18n/messages.js";
 
@@ -834,12 +835,14 @@ function isAgentFacingRefusal(
   | GuardrailRefusal
   | SlackAgentSurfaceError
   | SlackOutboundTextError
-  | SlackReadMessagesError {
+  | SlackReadMessagesError
+  | SlackPostRefusal {
   return (
     error instanceof GuardrailRefusal ||
     error instanceof SlackAgentSurfaceError ||
     error instanceof SlackOutboundTextError ||
-    error instanceof SlackReadMessagesError
+    error instanceof SlackReadMessagesError ||
+    error instanceof SlackPostRefusal
   );
 }
 
@@ -876,6 +879,8 @@ async function executeOutputCall(
       args,
       outputContext: execution.outputContext,
       triggerContext: execution.triggerContext,
+      organizationId: execution.organizationId,
+      declaration: output.declaration,
       ...(execution.launchIntent?.guardrails === undefined
         ? {}
         : { guardrails: execution.launchIntent.guardrails }),

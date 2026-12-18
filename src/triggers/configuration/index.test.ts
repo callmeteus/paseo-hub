@@ -20,6 +20,13 @@ function unknownGuardrail(error: unknown): boolean {
   return true;
 }
 
+function reportsIssue(error: unknown, path: string, message: RegExp): boolean {
+  return (
+    error instanceof TriggerDocumentError &&
+    error.issues.some((issue) => issue.path.join(".") === path && message.test(issue.message))
+  );
+}
+
 function reportsMissingEvent(error: unknown): boolean {
   return (
     error instanceof TriggerDocumentError &&
@@ -99,6 +106,29 @@ run:
     slack.reply:
       max: 5
 `;
+
+const slackPostGrant = [
+  "    slack.post:",
+  "      max: 6",
+  "      connection: slack-t0959u3jjtb",
+  "      channel: C0BTRPZ54H5",
+  "",
+].join("\n");
+
+function scheduledSlackPost(outputs: string): string {
+  return [
+    "name: weekly-report",
+    "on:",
+    "  schedule.tick:",
+    '    recurrence: { start: "2026-12-21T09:00:00", rule: "FREQ=WEEKLY;BYDAY=MO,TH;BYHOUR=9", timezone: America/Sao_Paulo }',
+    "run:",
+    "  target: { daemon: devbox, cwd: /workspace }",
+    "  agent: { provider: codex, mode: full-access }",
+    "  prompt: Post the weekly report.",
+    "  outputs:",
+    outputs,
+  ].join("\n");
+}
 
 describe("self-contained trigger documents", () => {
   it.each([undefined, false, true])("compiles and round-trips background %s", (background) => {
@@ -229,6 +259,101 @@ describe("self-contained trigger documents", () => {
       content: 1000,
     });
   });
+
+  it("keeps argument limits when the compiled trigger is stored and read back", () => {
+    const compiled = compileTriggerDocument(
+      trigger.replace(
+        "    slack.reply:\n      max: 5",
+        "    slack.reply:\n      max: 5\n      args_limit:\n        content: 1000",
+      ),
+    );
+    const stored = parseCompiledHubConfig({
+      environments: [compiled.environment],
+      triggers: compiled.events,
+    });
+    const step = stored.triggers[0]?.steps[0];
+    assert.ok(step !== undefined && "allowOutputs" in step);
+    assert.deepEqual(step.allowOutputs[0]?.args_limit, { content: 1000 });
+  });
+
+  it("compiles slack.post with the destination the author fixed", () => {
+    const compiled = compileTriggerDocument(scheduledSlackPost(slackPostGrant));
+    const step = compiled.events[0]?.steps[0];
+    assert.ok(step !== undefined && "allowOutputs" in step);
+    const grant = step.allowOutputs.find((output) => output.type === "slack.post");
+    assert.deepEqual(grant, {
+      type: "slack.post",
+      max: 6,
+      required: false,
+      connection: "slack-t0959u3jjtb",
+      channel: "C0BTRPZ54H5",
+    });
+    const stored = parseCompiledHubConfig({
+      environments: [compiled.environment],
+      triggers: compiled.events,
+    });
+    const storedStep = stored.triggers[0]?.steps[0];
+    assert.ok(storedStep !== undefined && "allowOutputs" in storedStep);
+    assert.deepEqual(
+      storedStep.allowOutputs.find((output) => output.type === "slack.post"),
+      grant,
+    );
+  });
+
+  it("keeps the slack.post destination on an agent inside a reaction flow", () => {
+    const compiled = compileTriggerDocument(`
+name: weekly-report
+on:
+  schedule.tick:
+    recurrence: { start: "2026-12-21T09:00:00", rule: "FREQ=WEEKLY;BYDAY=MO,TH;BYHOUR=9", timezone: America/Sao_Paulo }
+run:
+  target: { daemon: devbox, cwd: /workspace }
+  reactions:
+    - agent: { provider: codex, mode: full-access }
+      prompt: Report.
+      outputs:
+        slack.post: { max: 2, connection: slack-t0959u3jjtb, channel: C0BTRPZ54H5 }
+`);
+    const step = compiled.events[0]?.steps[0];
+    assert.ok(step !== undefined && "allowOutputs" in step);
+    assert.deepEqual(step.allowOutputs, [
+      {
+        type: "slack.post",
+        max: 2,
+        required: false,
+        connection: "slack-t0959u3jjtb",
+        channel: "C0BTRPZ54H5",
+      },
+    ]);
+  });
+
+  it.each([
+    ["channel", "      connection: slack-t0959u3jjtb", "run.outputs.slack.post.channel"],
+    ["connection", "      channel: C0BTRPZ54H5", "run.outputs.slack.post.connection"],
+  ])("rejects slack.post without a %s", (_missing, destination, path) => {
+    assert.throws(
+      () => compileTriggerDocument(scheduledSlackPost(`    slack.post:\n${destination}\n`)),
+      (error: unknown) => reportsIssue(error, path, /slack\.post requires/u),
+    );
+  });
+
+  it.each(["channel: C0BTRPZ54H5", "connection: slack-t0959u3jjtb"])(
+    "rejects a destination on any other output: %s",
+    (destination) => {
+      const field = destination.split(":", 1)[0] ?? "";
+      assert.throws(
+        () =>
+          compileTriggerDocument(
+            trigger.replace(
+              "    slack.reply:\n      max: 5",
+              `    slack.reply:\n      ${destination}`,
+            ),
+          ),
+        (error: unknown) =>
+          reportsIssue(error, `run.outputs.slack.reply.${field}`, /accepted only by slack\.post/u),
+      );
+    },
+  );
 
   it("compiles an explicit question opt-in and a runtime warning", () => {
     const yaml = trigger.replace(

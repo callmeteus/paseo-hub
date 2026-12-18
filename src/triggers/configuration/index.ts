@@ -13,7 +13,7 @@ import type { Continuation } from "../continuation.js";
 import { withSlackAgentOutputs } from "../slack/agent-block.js";
 import { OUTPUT_TYPES as TELEGRAM_OUTPUT_TYPES } from "../../providers/telegram/index.js";
 import { appendSlackReactGrant } from "../slack/react.js";
-import { flattenTriggerReactions, type FlattenedReactions } from "./reactions.js";
+import { flattenTriggerReactions, outputGrant, type FlattenedReactions } from "./reactions.js";
 import {
   authoredPromptBlocks,
   isFlowRun,
@@ -61,14 +61,7 @@ export function compileTriggerDocument(yaml: string): CompiledTriggerDocument {
   > = [];
   if (!isFlowRun(authored.run)) {
     for (const [type, output] of Object.entries(authored.run.outputs ?? {})) {
-      const grant: NonNullable<
-        Extract<AuthoredStep, { allow_outputs?: unknown }>["allow_outputs"]
-      >[number] = { type };
-      if (output.max !== undefined) grant.max = output.max;
-      if (output.required !== undefined) grant.required = output.required;
-      if (output.args_limit !== undefined) grant.args_limit = output.args_limit;
-      if (output.contract !== undefined) grant.contract = output.contract;
-      allowOutputs.push(grant);
+      allowOutputs.push(outputGrant(type, output));
     }
   }
   const triggers: AuthoredTrigger[] = [];

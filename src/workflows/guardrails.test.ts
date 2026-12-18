@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { replyOutputTool, OutputExecutorRegistry } from "../execution-capabilities/outputs.js";
+import {
+  replyOutputTool,
+  OutputExecutorRegistry,
+  type AllowedOutput,
+} from "../execution-capabilities/outputs.js";
 import {
   GuardrailIdSchema,
   GuardrailRefusal,
@@ -214,6 +218,32 @@ describe("output execution guardrail", () => {
     assert.equal(delivery.sent(), false);
   });
 
+  it("refuses slack.post to its configured channel when the rail keeps posts in the triggering channel", async () => {
+    const delivery = send({
+      toolType: "slack.post",
+      // A Slack-triggered run still carries the triggering conversation; slack.post ignores it.
+      outputContext: { provider: "slack", channelId: "C1", threadTs: "1.1" },
+      triggerContext: slackEvent({ channelId: "C1", threadTs: "1.1", messageTs: "1.2" }),
+      guardrails: [sameChannel],
+      declaration: { type: "slack.post", connection: "slack-acme", channel: "C9" },
+    });
+    await assert.rejects(delivery.done, (error: unknown) => refusal(error, "slack.same_channel"));
+    assert.equal(delivery.sent(), false);
+  });
+
+  it("checks slack.post against the thread it names, not the triggering conversation", async () => {
+    const delivery = send({
+      toolType: "slack.post",
+      outputContext: { provider: "slack", channelId: "C1", threadTs: "1.1" },
+      triggerContext: slackEvent({ channelId: "C1", threadTs: "1.1", messageTs: "1.2" }),
+      guardrails: [sameChannel, sameThread],
+      declaration: { type: "slack.post", connection: "slack-acme", channel: "C1" },
+    });
+    // No thread_ts is a top-level message, outside the triggering thread.
+    await assert.rejects(delivery.done, (error: unknown) => refusal(error, "slack.same_thread"));
+    assert.equal(delivery.sent(), false);
+  });
+
   it("still delivers a GitHub reply when the run lists Slack rails", async () => {
     const delivery = send({
       toolType: "github.reply",
@@ -252,6 +282,7 @@ function send(input: {
   outputContext: unknown;
   triggerContext: unknown;
   guardrails: readonly Guardrail[];
+  declaration?: AllowedOutput;
 }): { done: Promise<string | void>; sent: () => boolean } {
   let posted = false;
   const registry = new OutputExecutorRegistry();
@@ -270,6 +301,7 @@ function send(input: {
     outputContext: input.outputContext,
     triggerContext: input.triggerContext,
     guardrails: input.guardrails,
+    ...(input.declaration === undefined ? {} : { declaration: input.declaration }),
   });
   return { done, sent: () => posted };
 }

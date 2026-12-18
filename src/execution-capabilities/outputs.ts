@@ -21,6 +21,10 @@ export interface AllowedOutput {
   args_limit?: Record<string, number> | undefined;
   /** Optional closing-reply contract, configured by the trigger author. */
   contract?: ReplyContract | undefined;
+  /** `slack.post` only: slug of the Slack connection that posts. */
+  connection?: string | undefined;
+  /** `slack.post` only: id of the channel it posts to. The agent cannot change it. */
+  channel?: string | undefined;
 }
 
 export interface OutputToolSchemaNode {
@@ -49,6 +53,10 @@ export interface OutputExecutionInput {
   guardrails?: readonly Guardrail[] | undefined;
   /** Triggering event. Slack rails read the source channel and thread from it. */
   triggerContext?: unknown;
+  /** Organization that owns the execution. An output that resolves a connection needs it. */
+  organizationId?: string | undefined;
+  /** The grant this call runs under, with any destination the trigger author fixed. */
+  declaration?: AllowedOutput | undefined;
 }
 
 /**
@@ -273,6 +281,8 @@ export class OutputExecutorRegistry {
         toolType: input.toolType,
         triggerContext: input.triggerContext,
         outputContext: input.outputContext,
+        args: input.args,
+        declaration: input.declaration,
       }),
     );
     return capability.execute(input);

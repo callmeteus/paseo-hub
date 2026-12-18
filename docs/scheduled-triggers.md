@@ -87,8 +87,29 @@ each input's `default`, so a document with a schedule cannot declare a `required
 dispatch addresses the document by its `name` wherever `manual.run` sits under `on`. Only schedule
 occurrences take part in the overlap exclusion below; a manual run neither delays nor is delayed by
 a tick. The form edits a single event, so a document with several events is edited in YAML. Other
-execution settings work normally, including GitHub authority, provider options, worktrees,
-continuation and outputs.
+execution settings work normally, including GitHub authority, provider options, worktrees and
+continuation.
+
+A tick has no conversation, so a reply output such as `slack.reply` has nowhere to go. Grant
+`slack.post` to post into a channel you fix in the trigger:
+
+```yaml
+run:
+  outputs:
+    slack.post:
+      max: 6
+      connection: slack-t0959u3jjtb # Slack connection slug in this organization
+      channel: C0BTRPZ54H5 # channel id
+```
+
+The agent gets a `post` tool that takes `content` and an optional `thread_ts`. Without `thread_ts`
+it posts a new message and returns its `ts`; `thread_ts` only accepts a `ts` an earlier top-level
+`post` of the same execution returned, so the agent can add details under its own report and
+nowhere else. The agent never chooses the connection or the channel. `connection` and `channel` are
+required on `slack.post` and rejected on every other output. Saving fails when the connection slug
+is not one of the organization's Slack connections. The channel is not checked at save time: invite
+the bot to it, or the post fails with Slack's `not_in_channel`. `slack.post` works from any event,
+not only a schedule, and `max`, `args_limit`, `denied_tools` and guardrails apply as to any output.
 
 `${{ paseo.context }}` contains a `schedule` object with `trigger_id`, `scheduled_at` (the intended
 UTC occurrence), and `timezone`. History identifies the source as `schedule.tick`. Each occurrence

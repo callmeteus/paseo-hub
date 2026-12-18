@@ -9,6 +9,7 @@ import { eventsAllowSlackAgent, SlackAgentBlockSchema } from "../slack/agent-blo
 import { LocaleSchema } from "../../i18n/messages.js";
 import { RuntimeWarningStringSchema } from "../../config/runtime-warning.js";
 import { DeclaredMcpServersSchema } from "../../mcp/schema.js";
+import { outputDestinationIssues } from "../slack/post-destination.js";
 
 type JsonPrimitive = string | number | boolean | null;
 type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
@@ -171,8 +172,23 @@ export const TriggerOutputSchema = z
       })
       .strict()
       .optional(),
+    /** `slack.post` only: slug of the Slack connection that posts. */
+    connection: z.string().regex(CONNECTION_SLUG).optional(),
+    /** `slack.post` only: id of the channel it posts to. The agent cannot change it. */
+    channel: z.string().min(1).optional(),
   })
   .strict();
+
+/** Output grants by type. Destination fields are checked per type; see `outputDestinationIssues`. */
+const TriggerOutputsSchema = z
+  .record(z.string().regex(EVENT_NAME), TriggerOutputSchema)
+  .superRefine((outputs, context) => {
+    for (const [type, output] of Object.entries(outputs)) {
+      for (const issue of outputDestinationIssues(type, output)) {
+        context.addIssue({ code: "custom", path: [type, ...issue.path], message: issue.message });
+      }
+    }
+  });
 
 const PromptTextPartSchema = z.object({ text: z.string() }).strict();
 const PromptIncludeTargetSchema = z.union([
@@ -254,7 +270,7 @@ const AgentReactionFields = {
     .object({ schema: z.record(z.string(), z.unknown()) })
     .strict()
     .optional(),
-  outputs: z.record(z.string().regex(EVENT_NAME), TriggerOutputSchema).optional(),
+  outputs: TriggerOutputsSchema.optional(),
   /** Tool names the Hub must not grant to this run. */
   denied_tools: z.array(z.string().min(1)).optional(),
   /**

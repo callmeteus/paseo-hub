@@ -161,15 +161,30 @@ function outputGrants(
   outputs: AgentReaction["outputs"],
 ): NonNullable<Extract<AuthoredStep, { agent: unknown }>["allow_outputs"]> | undefined {
   if (outputs === undefined) return undefined;
-  const grants: NonNullable<Extract<AuthoredStep, { agent: unknown }>["allow_outputs"]> = [];
-  for (const [type, output] of Object.entries(outputs)) {
-    grants.push({
-      type,
-      ...(output.max === undefined ? {} : { max: output.max }),
-      ...(output.required === undefined ? {} : { required: output.required }),
-    });
-  }
+  const grants = Object.entries(outputs).map(([type, output]) => outputGrant(type, output));
   return grants.length === 0 ? undefined : grants;
+}
+
+/**
+ * One authored output as the workflow grant the compiler reads.
+ *
+ * @param type - Output type, such as `slack.post`
+ * @param output - The grant under `outputs`
+ * @returns The grant with only the fields the author wrote
+ */
+export function outputGrant(
+  type: string,
+  output: NonNullable<AgentReaction["outputs"]>[string],
+): NonNullable<Extract<AuthoredStep, { agent: unknown }>["allow_outputs"]>[number] {
+  return {
+    type,
+    ...(output.max === undefined ? {} : { max: output.max }),
+    ...(output.required === undefined ? {} : { required: output.required }),
+    ...(output.args_limit === undefined ? {} : { args_limit: output.args_limit }),
+    ...(output.contract === undefined ? {} : { contract: output.contract }),
+    ...(output.connection === undefined ? {} : { connection: output.connection }),
+    ...(output.channel === undefined ? {} : { channel: output.channel }),
+  };
 }
 
 function rememberChoices(

@@ -4,10 +4,15 @@
 
 ### Added
 
+- `slack.post` posts into a Slack channel the trigger fixes with `connection` and `channel`, so a schedule, webhook or manual run can report to Slack. The agent's `post` tool returns the message `ts` and accepts `thread_ts` only for a message the same execution posted.
 - A background process a run started can move that run's card without a model turn: `POST /agent-executions/{id}/outputs/{type}` runs one allowed output with the execution-scoped token, through the same allowlist, schema, argument limits and `denied_tools` the tool call uses. The agent process receives `PASEO_HUB_EXECUTION_ID`, `PASEO_HUB_EXECUTION_TOKEN` and `PASEO_HUB_EXECUTION_OUTPUTS_URL` in its environment for exactly that.
 - `github.pull_request_synchronized` triggers a workflow when new commits are pushed to a pull request, with the pushed head SHA in the agent context.
 - The GitHub `exclude_contains` filter skips an event whose text contains the given string, so a general mention trigger can leave a command such as `@bot review` to the trigger that owns it.
 - `github.pull_request_ready_for_review` triggers a workflow when a draft pull request is marked ready for review, without running on creation or later pushes. GitHub pull request deliveries expose the draft status and head SHA in the agent context for revision checks.
+
+### Fixed
+
+- A trigger whose output sets `args_limit` or `contract` can be saved. Saving failed with "active configuration contains an invalid compiled workflow contract", because the compiled configuration did not accept those fields.
 
 ### Changed
 

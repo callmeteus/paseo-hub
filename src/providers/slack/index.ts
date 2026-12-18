@@ -54,6 +54,11 @@ import {
   type SlackMessageReader,
 } from "../../triggers/slack/read-messages.js";
 import { createSlackReplyExecutor } from "../../triggers/slack/reply.js";
+import {
+  createSlackPostExecutor,
+  SLACK_POST_OUTPUT_TYPE,
+  slackPostTool,
+} from "../../triggers/slack/post.js";
 import { outputContextProvider, replyOutputTool } from "../../execution-capabilities/outputs.js";
 import {
   createSlackEventSource,
@@ -85,6 +90,7 @@ export const SLACK_OUTPUT_TYPES: readonly string[] = [
   "slack.reply",
   "slack.react",
   SLACK_READ_MESSAGES_OUTPUT_TYPE,
+  SLACK_POST_OUTPUT_TYPE,
   ...SLACK_AGENT_OUTPUT_TYPES,
 ];
 
@@ -366,6 +372,18 @@ export function createSlackRegistration(
         available: outputContextProvider("slack"),
         execute: createSlackReadMessagesExecutor({
           reader: createSlackMessageReader(database, options.fetch),
+        }),
+      },
+      {
+        // The trigger fixes the connection and channel, so any trigger source can post.
+        type: SLACK_POST_OUTPUT_TYPE,
+        tool: slackPostTool,
+        execute: createSlackPostExecutor({
+          client: bot,
+          findConnection: async (organizationId, slug) =>
+            (await database.organizationConnectionUsage(organizationId)).slack.find(
+              (candidate) => candidate.slug === slug,
+            ),
         }),
       },
       ...SLACK_AGENT_OUTPUT_TYPES.map((type) => ({

@@ -140,7 +140,8 @@ export interface SlackBotClient {
     organizationId: string;
     teamId: string;
     channelId: string;
-    threadTs: string;
+    /** Absent posts a top-level message in the channel. */
+    threadTs?: string;
     content: string;
     /** Block Kit on the message. Choice buttons use this when no stream is open. */
     blocks?: readonly Record<string, unknown>[];

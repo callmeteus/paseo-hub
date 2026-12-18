@@ -5,6 +5,7 @@ import {
 import type { ProviderOutputRegistration } from "../../providers/registration.js";
 import { reactOutputTool } from "../../triggers/slack/react.js";
 import { readSlackMessagesTool } from "../../triggers/slack/read-messages.js";
+import { SLACK_POST_OUTPUT_TYPE, slackPostTool } from "../../triggers/slack/post.js";
 import { slackAgentTool } from "../../triggers/slack/agent-surface.js";
 import { SLACK_AGENT_OUTPUT_TYPES } from "../../triggers/slack/agent-block.js";
 import { telegramAgentTool } from "../../triggers/telegram/reply.js";
@@ -29,7 +30,7 @@ interface HostedSlot<Active extends HostedActive> {
  * @param slot - Live registration slot
  * @param withLease - Runs the inner call while the registration stays active
  * @param unavailable - Error used when the inner output is gone
- * @returns Reply, plus Slack react when the provider is Slack
+ * @returns Every output the provider declares, each with the tool the agent calls
  */
 export function hostedOutputs<Active extends HostedActive>(
   provider: Provider,
@@ -63,6 +64,7 @@ function slackOutputTool(type: string): OutputToolDefinition {
   if (type === "slack.reply") return replyOutputTool;
   if (type === "slack.react") return reactOutputTool;
   if (type === "slack.read_messages") return readSlackMessagesTool;
+  if (type === SLACK_POST_OUTPUT_TYPE) return slackPostTool;
   const agentType = SLACK_AGENT_OUTPUT_TYPES.find((candidate) => candidate === type);
   if (agentType !== undefined) return slackAgentTool(agentType);
   // A new declared output must fail loudly here, not silently become a reply.

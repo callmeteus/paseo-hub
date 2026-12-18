@@ -655,6 +655,7 @@ async function compileTriggers(
 
   for (const trigger of triggers) {
     issues.push(...githubAuthorityIssues(trigger, usage));
+    issues.push(...slackPostConnectionIssues(trigger, usage));
     const provider = providerForEvent(trigger.on);
     if (provider === undefined) {
       compiled.push(trigger);
@@ -754,6 +755,41 @@ function githubAuthorityIssues(
         connections,
       )})`,
     });
+  }
+  return issues;
+}
+
+/**
+ * A `slack.post` grant whose connection is not a Slack connection of this organization.
+ *
+ * The channel is not checked here: listing the bot's channels needs Slack, and a channel the
+ * bot cannot post to fails the call with Slack's own error.
+ */
+function slackPostConnectionIssues(
+  trigger: CompiledTrigger,
+  usage: Awaited<ReturnType<Database["organizationConnectionUsage"]>>,
+): { path: readonly (string | number)[]; message: string }[] {
+  const issues: { path: readonly (string | number)[]; message: string }[] = [];
+  const connections = usage.slack;
+  for (const step of trigger.steps) {
+    if (!("allowOutputs" in step)) continue;
+    for (const output of step.allowOutputs) {
+      const slug = output.connection;
+      if (slug === undefined || connections.some((item) => item.slug === slug)) continue;
+      issues.push({
+        path: [
+          trigger.sourceFile ?? ".paseo/workflows",
+          "steps",
+          step.id,
+          "allow_outputs",
+          output.type,
+        ],
+        message: `connection "${slug}" does not match any Slack connection (${formatConnectionCandidates(
+          "slack",
+          connections,
+        )})`,
+      });
+    }
   }
   return issues;
 }
