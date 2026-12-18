@@ -102,4 +102,63 @@ describe("manual invocation provider", () => {
     assert.equal(matches.length, 1);
     assert.equal(matches[0]!.invocation.status, "rejected");
   });
+
+  it("materializes the manual event as the run context", async () => {
+    const database = createMemoryDatabase();
+    const { project, revision, store } = await createActiveProjectConfiguration(database, {
+      environments: [{ name: "runner", kind: "daemon", daemon: "runner", cwd: "/repo" }],
+      triggers: [
+        {
+          name: "scheduled-report",
+          on: "manual.run",
+          max_runtime: "1h",
+          filters: { from_users: ["*"] },
+          steps: [
+            {
+              id: "work",
+              environment: "runner",
+              max_runtime: "10m",
+              idle_timeout: "1m",
+              agent: { provider: "codex" },
+              prompt: [{ text: "Context: ${{ paseo.context }}" }],
+            },
+          ],
+        },
+      ],
+    });
+    const provider = createManualRunProvider(() => store);
+    const matches = await provider.match({
+      providerEventReceiptId: "11111111-1111-4111-8111-111111111124",
+      organizationId: "org-1",
+      projectId: project.id,
+      configurationRevisionId: revision.id,
+      source: "manual.run",
+      deliveryId: "manual-context",
+      receivedAt: new Date(),
+      payload: {
+        trigger: "scheduled-report",
+        actor: "operator",
+        input: {},
+        publicDeliveryKey: "report-2026-12-18",
+      },
+    });
+    if (typeof matches === "string") throw new Error("expected a match");
+
+    const context = await provider.materializeContext?.({
+      executionId: "execution-1",
+      organizationId: "org-1",
+      projectId: project.id,
+      providerEventReceiptId: "11111111-1111-4111-8111-111111111124",
+      triggerContext: matches[0]!.triggerContext,
+    });
+
+    assert.deepEqual(context, {
+      manual: {
+        actor: "operator",
+        input: {},
+        trigger: "scheduled-report",
+        delivery_id: "report-2026-12-18",
+      },
+    });
+  });
 });

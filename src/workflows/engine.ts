@@ -33,7 +33,7 @@ import {
 import type { RuntimeWarning } from "../config/runtime-warning.js";
 import { triggerDocumentName, type CompiledProjectConfiguration } from "../configuration/store.js";
 import { logger as defaultLogger } from "../logger.js";
-import { reportFailure } from "../failures/index.js";
+import { type FailureKind, reportFailure } from "../failures/index.js";
 import { mcpServersForContinuation } from "../mcp/schema.js";
 import { durableExecutionId } from "../daemons/lifecycle.js";
 import { EntitlementDenied } from "../entitlements/catalog.js";
@@ -936,6 +936,18 @@ export class DurableWorkflowEngine {
     if (!stepUsesTriggerContext(step)) return null;
     const provider = providerForTriggerContext(this.options.providers ?? [], run.triggerContext);
     if (provider?.materializeContext === undefined) {
+      // The trigger asked for paseo.context from a source that cannot supply it. Say so in the
+      // log: the run fails before any execution exists, so nothing else records why.
+      this.report(
+        new Error("the trigger source cannot materialize paseo.context"),
+        "workflow.context.materialize",
+        {
+          triggerRunId: run.id,
+          stepId: step.id,
+          provider: triggerContextProviderName(run.triggerContext),
+        },
+        "validation",
+      );
       const failed = await this.options.database!.failWorkflowRun(
         run.id,
         "failed",
@@ -1170,11 +1182,20 @@ export class DurableWorkflowEngine {
     );
   }
 
-  private report(error: unknown, operation: string, diagnostic?: Record<string, unknown>): void {
+  private report(
+    error: unknown,
+    operation: string,
+    diagnostic?: Record<string, unknown>,
+    kind?: FailureKind,
+  ): void {
     reportFailure(
       error,
       { operation, component: "workflows" },
-      { logger: this.logger, ...(diagnostic === undefined ? {} : { diagnostic }) },
+      {
+        logger: this.logger,
+        ...(diagnostic === undefined ? {} : { diagnostic }),
+        ...(kind === undefined ? {} : { kind }),
+      },
     );
   }
 
@@ -1540,6 +1561,12 @@ function stepUsesTriggerContext(
       (path) => path.namespace === "paseo" && path.path === "context",
     );
   });
+}
+
+function triggerContextProviderName(triggerContext: unknown): string | null {
+  if (typeof triggerContext !== "object" || triggerContext === null) return null;
+  if (!("provider" in triggerContext) || typeof triggerContext.provider !== "string") return null;
+  return triggerContext.provider;
 }
 
 function providerForTriggerContext(

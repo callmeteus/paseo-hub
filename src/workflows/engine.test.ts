@@ -267,6 +267,40 @@ describe("durable multi-step workflow engine", () => {
     assert.equal(steps[0]?.failureReason, "trigger_context_materializer_unavailable");
   });
 
+  it("logs the run it fails when its provider cannot materialize context", async () => {
+    const canary = "context-body-canary-7c21";
+    const stream = new FailureLogStream();
+    const fixture = await workflowFixture({ rawConfiguration: contextOnlyConfiguration() });
+    const { handler, engine } = createDurableWorkflowHandler({
+      database: fixture.database,
+      entitlements: fixture.entitlements,
+      providers: [providerMatch(fixture.configuration, fixture.revisionId)],
+      logger: createLogger(stream),
+      dispatchLaunchMachineIntent: async () => {
+        throw new Error("a run without context must not dispatch");
+      },
+    });
+
+    await handler(fixture.trigger(canary));
+    await engine.processAvailable();
+
+    const run = (
+      await fixture.database.findTriggerRunsByProviderEventReceiptId(fixture.providerEventReceiptId)
+    )[0]!;
+    const record = assertOneFailure(stream, {
+      operation: "workflow.context.materialize",
+      component: "workflows",
+      level: 40,
+      failureKind: "validation",
+      canary,
+    });
+    assert.deepEqual(record["diagnostic"], {
+      triggerRunId: run.id,
+      stepId: "with-context",
+      provider: "manual",
+    });
+  });
+
   it("carries provider options and startup timeout into persisted and dispatched launch intent", async () => {
     const rawConfiguration = deadlineConfiguration();
     const options = {

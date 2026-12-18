@@ -120,5 +120,10 @@ export function createManualRunProvider(
       };
       return [match];
     },
+    // The manual event is already the safe merge data: who ran it, which trigger, and the input
+    // the caller sent. Without this a step that authors paseo.context fails before it launches.
+    async materializeContext({ triggerContext }) {
+      return triggerContext.event;
+    },
   };
 }
