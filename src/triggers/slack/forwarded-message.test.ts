@@ -35,6 +35,74 @@ describe("readSlackMessageText", () => {
     assert.match(text, /Ack dado por <@U1>/u);
   });
 
+  it("reads the card an app posts as an attachment, and keeps a link preview out", () => {
+    const text = readSlackMessageText({
+      bot_id: "B09FFH52EBD",
+      text: "",
+      blocks: [
+        {
+          type: "actions",
+          elements: [{ type: "button", text: { type: "plain_text", text: ":hand: Dar Ack" } }],
+        },
+      ],
+      attachments: [
+        {
+          color: "#E01E5A",
+          title: ":warning: ALERTA - [E7] Vários peers caindo do signal do Netbird",
+          text: ":large_green_circle: *Ainda está ativo* · aberto desde 18/12 09:15 · repetido 4x\nPelo menos 5 peers saíram do signal do Netbird em 15 minutos.",
+          fields: [{ title: "Host", value: "even-grafana" }],
+          footer: "Grafana v12.4.16 às 19:07  •  PXG-4925",
+          fallback: "ALERTA - [E7] Vários peers caindo do signal do Netbird",
+        },
+        {
+          from_url: "https://grafana.svs.e7.dev/d/even-platform-metrics",
+          title: "Grafana",
+          text: "preview do painel",
+        },
+      ],
+    });
+
+    assert.match(text, /ALERTA - \[E7\] Vários peers caindo do signal do Netbird/u);
+    assert.match(text, /aberto desde 18\/12 09:15 · repetido 4x/u);
+    assert.match(text, /Host: even-grafana/u);
+    assert.match(text, /PXG-4925/u);
+    assert.doesNotMatch(text, /preview do painel/u);
+  });
+
+  it("does not repeat the acknowledgement when the app card already carries it", () => {
+    const text = readSlackMessageText({
+      bot_id: "B09FFH52EBD",
+      text: "\u200b",
+      blocks: [
+        {
+          type: "context",
+          elements: [
+            { type: "mrkdwn", text: ":white_check_mark: *Ack dado por <@U1>* em 18/12 às 19:05" },
+          ],
+        },
+      ],
+      attachments: [
+        {
+          text: ":white_check_mark: *ALERTA RESOLVIDO - [GFN] CPU da máquina do Grafana acima de 80%*\n:white_check_mark: *Ack dado por <@U1>* em 18/12 às 19:05",
+          footer: "Grafana v12.4.16 às 19:09  •  PXG-BD7C",
+        },
+      ],
+    });
+
+    assert.match(text, /ALERTA RESOLVIDO/u);
+    assert.equal(text.split("Ack dado por").length - 1, 1);
+  });
+
+  it("leaves a person's attachment out of the text", () => {
+    const text = readSlackMessageText({
+      user: "U1",
+      text: "oi",
+      attachments: [{ text: "anexo sem origem" }],
+    });
+
+    assert.equal(text, "oi");
+  });
+
   it("reads a forward that only has Block Kit text", () => {
     const text = readSlackMessageText({
       text: "",

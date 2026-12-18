@@ -30,7 +30,9 @@ export function readSlackMessageText(message: unknown): string {
     return "";
   }
 
-  const own = readString(message, "text") ?? readBlocks(message["blocks"]);
+  const text = readString(message, "text") ?? readBlocks(message["blocks"]);
+  const cards = isAppMessage(message) ? readAppCards(message["attachments"]) : "";
+  const own = [text, cards].filter((part) => part.trim().length > 0).join("\n\n");
   const ack = readAckNotice(message["blocks"]);
   let withAck = own;
   if (ack !== undefined && !own.includes("Ack dado por")) {
@@ -47,6 +49,101 @@ export function readSlackMessageText(message: unknown): string {
   }
 
   return `${withAck}\n\n${forwarded}`;
+}
+
+/**
+ * True when an app posted this message.
+ *
+ * @param message - Slack message object
+ * @returns Whether the author is a bot or an app
+ */
+function isAppMessage(message: Record<string, unknown>): boolean {
+  return typeof message["bot_id"] === "string" || message["subtype"] === "bot_message";
+}
+
+/**
+ * Reads the cards an app posted as attachments.
+ *
+ * An alert app such as the E7 Agent leaves `text` empty and puts the whole alert in an
+ * attachment, so without this the agent saw an empty message. Forwards and link
+ * previews stay out: forwards have their own reader, and a preview is not the message.
+ *
+ * @param attachments - `attachments` array from the message
+ * @returns Each card as plain lines, separated by a blank line
+ */
+function readAppCards(attachments: unknown): string {
+  if (!Array.isArray(attachments)) {
+    return "";
+  }
+
+  const cards: string[] = [];
+
+  for (const attachment of attachments) {
+    if (!isRecord(attachment) || isForward(attachment) || isLinkPreview(attachment)) {
+      continue;
+    }
+
+    const card = renderAppCard(attachment);
+
+    if (card.length > 0) {
+      cards.push(card);
+    }
+  }
+
+  return cards.join("\n\n");
+}
+
+/**
+ * True when Slack built this attachment from a link in the message.
+ *
+ * @param attachment - One Slack attachment
+ * @returns Whether the attachment is an unfurl
+ */
+function isLinkPreview(attachment: Record<string, unknown>): boolean {
+  return (
+    attachment["from_url"] !== undefined ||
+    attachment["original_url"] !== undefined ||
+    attachment["app_unfurl_url"] !== undefined ||
+    attachment["is_app_unfurl"] === true
+  );
+}
+
+/**
+ * Lays out one app card the way Slack shows it: pretext, title, body, fields, footer.
+ *
+ * @param attachment - One Slack attachment
+ * @returns The card text, or an empty string when it has nothing to read
+ */
+function renderAppCard(attachment: Record<string, unknown>): string {
+  const lines: string[] = [];
+  const pretext = readString(attachment, "pretext");
+  const title = readString(attachment, "title");
+  const body = readString(attachment, "text") ?? readBlocks(attachment["blocks"]);
+
+  if (pretext !== undefined) lines.push(pretext);
+  if (title !== undefined) lines.push(title);
+  if (body.length > 0) lines.push(body);
+
+  const fields = attachment["fields"];
+  if (Array.isArray(fields)) {
+    for (const field of fields) {
+      if (!isRecord(field)) continue;
+      const name = readString(field, "title");
+      const value = readString(field, "value");
+      if (value === undefined) continue;
+      lines.push(name === undefined ? value : `${name}: ${value}`);
+    }
+  }
+
+  if (lines.length === 0) {
+    const fallback = readString(attachment, "fallback");
+    if (fallback !== undefined) lines.push(fallback);
+  }
+
+  const footer = readString(attachment, "footer");
+  if (footer !== undefined) lines.push(footer);
+
+  return lines.join("\n");
 }
 
 /**
