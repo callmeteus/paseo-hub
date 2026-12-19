@@ -44,7 +44,10 @@ const FENCE_CLOSE = "\n```";
  * Cuts Markdown into text and pipe tables, in order.
  *
  * A table is a header row, a separator row of `---` cells with the same width, then every
- * following non-blank line that has a pipe. Lines inside fenced code blocks are never tables.
+ * following non-blank line that has a pipe. Agents also write tables without the separator row,
+ * or inside a fenced code block to keep the columns aligned: three or more pipe rows with the same
+ * width read as a table, and so does a fenced block (no language, or md/markdown/table/text) whose
+ * every line is a pipe row of the same width. Any other fenced block stays code.
  *
  * @param markdown - Outbound message, Markdown or mrkdwn
  * @returns Segments that rejoin with `\n` into the lines they came from
@@ -58,6 +61,16 @@ export function splitMarkdownTables(markdown: string): MarkdownSegment[] {
   while (index < lines.length) {
     const line = lines[index] ?? "";
     const marker = fenceMarker(line);
+    if (fence === undefined && marker !== undefined) {
+      const fenced = readFencedTable(lines, index, marker);
+      if (fenced !== undefined) {
+        if (text.length > 0) segments.push({ kind: "text", text: text.join("\n") });
+        text = [];
+        segments.push({ kind: "table", table: fenced.table });
+        index = fenced.end;
+        continue;
+      }
+    }
     if (fence !== undefined || marker !== undefined) {
       fence = nextFence(fence, line, marker);
       text.push(line);
@@ -302,15 +315,89 @@ function nextFence(
   return closing.test(line) ? undefined : open;
 }
 
+/** Info strings a table-only fenced block may carry. */
+const TABLE_FENCE_INFO = new Set(["", "md", "markdown", "table", "text"]);
+
+/**
+ * A fenced block whose whole body is one pipe table, read as that table.
+ *
+ * @returns The table and the line after the closing fence, or `undefined` for any other block
+ */
+function readFencedTable(
+  lines: readonly string[],
+  start: number,
+  marker: string,
+): { table: MarkdownTable; end: number } | undefined {
+  const opening = lines[start] ?? "";
+  if (nextFence(undefined, opening, marker) === undefined) return undefined;
+  const info = opening.trim().slice(marker.length).trim().toLowerCase();
+  if (!TABLE_FENCE_INFO.has(info)) return undefined;
+  let close = start + 1;
+  while (close < lines.length && nextFence(marker, lines[close] ?? "", undefined) !== undefined) {
+    close += 1;
+  }
+  if (close >= lines.length) return undefined;
+  const body = lines.slice(start + 1, close).filter((line) => line.trim().length > 0);
+  const table = readGrid(body);
+  return table === undefined ? undefined : { table, end: close + 1 };
+}
+
+/**
+ * Lines that are all pipe rows of one width, with or without a separator as the second line.
+ *
+ * @returns The table, or `undefined` when a line is not a row, widths differ, or a row looks like
+ *   a broken separator
+ */
+function readGrid(lines: readonly string[]): MarkdownTable | undefined {
+  if (lines.length < 2) return undefined;
+  const header = splitRow(lines[0] ?? "");
+  if (header === undefined || header.length < 2) return undefined;
+  const align = parseSeparator(lines[1] ?? "");
+  const bodyStart = align !== undefined && align.length === header.length ? 2 : 1;
+  const rows: string[][] = [];
+  for (const line of lines.slice(bodyStart)) {
+    const row = splitRow(line);
+    if (row === undefined || row.length !== header.length) return undefined;
+    if (row.some((cell) => /^:?-+:?$/u.test(cell))) return undefined;
+    rows.push(row);
+  }
+  if (rows.length === 0) return undefined;
+  return {
+    header,
+    align: bodyStart === 2 && align !== undefined ? align : header.map(() => undefined),
+    rows,
+  };
+}
+
+/** Three or more consecutive pipe rows of one width, with no separator row. */
+function readSeparatorlessTable(
+  lines: readonly string[],
+  start: number,
+): { table: MarkdownTable; end: number } | undefined {
+  let end = start;
+  while (end < lines.length) {
+    const line = lines[end] ?? "";
+    if (line.trim().length === 0 || fenceMarker(line) !== undefined) break;
+    if (splitRow(line) === undefined) break;
+    end += 1;
+  }
+  if (end - start < 3) return undefined;
+  const table = readGrid(lines.slice(start, end));
+  return table === undefined ? undefined : { table, end };
+}
+
 function readTable(
   lines: readonly string[],
   start: number,
 ): { table: MarkdownTable; end: number } | undefined {
   const header = splitRow(lines[start] ?? "");
   const align = parseSeparator(lines[start + 1] ?? "");
-  if (header === undefined || align === undefined || header.length !== align.length) {
-    return undefined;
+  if (header === undefined) return undefined;
+  if (align === undefined) {
+    if (/^\s*\|?\s*:?-+:?\s*\|/u.test(lines[start + 1] ?? "")) return undefined;
+    return readSeparatorlessTable(lines, start);
   }
+  if (header.length !== align.length) return undefined;
   const rows: string[][] = [];
   let end = start + 2;
   while (end < lines.length) {

@@ -87,11 +87,65 @@ describe("splitMarkdownTables", () => {
     ]);
   });
 
-  it("ignores a table inside a fenced code block", () => {
-    const markdown = "```\n| a | b |\n|---|---|\n| 1 | 2 |\n```";
-    assert.deepEqual(splitMarkdownTables(markdown), [{ kind: "text", text: markdown }]);
-    assert.deepEqual(tables("~~~md\n| a | b |\n|---|---|\n~~~"), []);
+  it("reads a fenced block that holds only a pipe table as a table", () => {
+    assert.deepEqual(tables("```\n| a | b |\n|---|---|\n| 1 | 2 |\n```"), [
+      { header: ["a", "b"], align: [undefined, undefined], rows: [["1", "2"]] },
+    ]);
+    // What the agent actually sent: a fenced grid with no separator row.
+    const agent = [
+      "Resumo:",
+      "",
+      "```",
+      "Prod.     | Alerta                 | Agora",
+      "BZZ       | 5xx acima de 1%        | 0%",
+      "GDV       | Redis serverless       | 6,4k conexões",
+      "```",
+      "",
+      "Detalhe na thread.",
+    ].join("\n");
+    assert.deepEqual(splitMarkdownTables(agent), [
+      { kind: "text", text: "Resumo:\n" },
+      {
+        kind: "table",
+        table: {
+          header: ["Prod.", "Alerta", "Agora"],
+          align: [undefined, undefined, undefined],
+          rows: [
+            ["BZZ", "5xx acima de 1%", "0%"],
+            ["GDV", "Redis serverless", "6,4k conexões"],
+          ],
+        },
+      },
+      { kind: "text", text: "\nDetalhe na thread." },
+    ]);
+    assert.equal(tables("~~~md\n| a | b |\n|---|---|\n| 1 | 2 |\n~~~").length, 1);
     assert.equal(tables("```inline```\n| a |\n|---|\n| 1 |").length, 1);
+  });
+
+  it("keeps code blocks that are not a pipe table as code", () => {
+    const shell = "```bash\nps aux | grep node\nls | wc -l\n```";
+    assert.deepEqual(splitMarkdownTables(shell), [{ kind: "text", text: shell }]);
+    const mixed = "```\nnot | a\nplain line\n```";
+    assert.deepEqual(splitMarkdownTables(mixed), [{ kind: "text", text: mixed }]);
+    const oneLine = "```\na | b\n```";
+    assert.deepEqual(splitMarkdownTables(oneLine), [{ kind: "text", text: oneLine }]);
+    const unclosed = "```\n| a | b |\n| 1 | 2 |";
+    assert.deepEqual(splitMarkdownTables(unclosed), [{ kind: "text", text: unclosed }]);
+  });
+
+  it("reads three or more aligned pipe lines without a separator as a table", () => {
+    assert.deepEqual(tables("Prod. | Alerta\nBZZ | 5xx\nGDV | Redis"), [
+      {
+        header: ["Prod.", "Alerta"],
+        align: [undefined, undefined],
+        rows: [
+          ["BZZ", "5xx"],
+          ["GDV", "Redis"],
+        ],
+      },
+    ]);
+    assert.deepEqual(tables("a | b\nc | d"), []);
+    assert.deepEqual(tables("a | b\nc | d | e\nf | g"), []);
   });
 
   it("does not read a table when the separator row is invalid or does not match the header", () => {
