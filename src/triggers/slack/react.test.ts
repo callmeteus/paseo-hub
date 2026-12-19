@@ -52,6 +52,27 @@ describe("Slack react output", () => {
     );
   });
 
+  it("removes eyes when the agent finishes with a warning that needs attention", async () => {
+    const client = new RecordingSlackClient();
+    const execute = createSlackReactExecutor({ client });
+
+    await execute({
+      agentExecutionId: "execution-1",
+      toolType: "slack.react",
+      args: { name: "warning" },
+      outputContext: slackContext(),
+    });
+
+    assert.deepEqual(
+      client.reactions.map((reaction) => reaction.name),
+      ["warning"],
+    );
+    assert.deepEqual(
+      client.removed.map((reaction) => reaction.name),
+      ["eyes"],
+    );
+  });
+
   it("treats check as finished and ignores eyes that were never added", async () => {
     const client = new RecordingSlackClient();
     client.missingEyes = true;

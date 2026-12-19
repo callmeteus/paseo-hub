@@ -33,6 +33,16 @@ export const DONE_REACTION_NAMES: ReadonlySet<string> = new Set([
   "check",
 ]);
 
+/**
+ * Reactions that end the review of a message and take the eyes off. A check means it is
+ * fine; warning means the review is over and the message needs attention. Only the
+ * checks are kept by the closing cleanup: a warning is cleared with the other marks.
+ */
+export const EYES_CLOSING_REACTION_NAMES: ReadonlySet<string> = new Set([
+  ...DONE_REACTION_NAMES,
+  "warning",
+]);
+
 const SlackReactOutputContextSchema = z.object({
   organizationId: z.string().min(1),
   teamId: z.string().min(1),
@@ -48,7 +58,7 @@ const SlackReactOutputContextSchema = z.object({
 export const reactOutputTool: OutputToolDefinition = {
   name: "react",
   description:
-    "Adds one emoji reaction to a Slack message in this thread. Pass the emoji name without colons, such as eyes. Omit ts to react to the message that started this run. Pass ts only for that message or for the thread root. Adding white_check_mark, heavy_check_mark, or check also removes eyes from that same message. Hub does not add a reaction unless this tool is called.",
+    "Adds one emoji reaction to a Slack message in this thread. Pass the emoji name without colons, such as eyes. Omit ts to react to the message that started this run. Pass ts only for that message or for the thread root. Adding white_check_mark, heavy_check_mark, check, or warning also removes eyes from that same message: a check when it is fine, warning when the review is over and it needs attention. Hub does not add a reaction unless this tool is called.",
   inputSchema: {
     type: "object",
     properties: {
@@ -92,7 +102,7 @@ export function createSlackReactExecutor(options: {
     };
     await options.client.addReaction({ ...target, name: args.name });
     noteSlackRunReacted(input.agentExecutionId);
-    if (!DONE_REACTION_NAMES.has(args.name)) return;
+    if (!EYES_CLOSING_REACTION_NAMES.has(args.name)) return;
     try {
       await options.client.removeReaction({ ...target, name: "eyes" });
     } catch (error) {
