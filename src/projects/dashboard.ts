@@ -15,7 +15,7 @@ import {
   entitlementDenialSummary,
 } from "../entitlements/denial.js";
 import { linearConnectionRequiresReauthorization } from "../providers/linear/client.js";
-import { hasRequiredSlackScopes } from "../providers/slack/client.js";
+import { hasRequiredSlackScopes, missingSlackFeatureScopes } from "../providers/slack/client.js";
 import { resolveRouteTenant } from "./access.js";
 import { ProjectCommandError } from "./command-error.js";
 
@@ -250,6 +250,8 @@ function connectionUsageView(
       teamId: connection.teamId,
       teamName: connection.teamName,
       requiresReauthorization: !hasRequiredSlackScopes(connection.scopes),
+      /** Scopes a feature such as `slack.reaction` needs and this workspace has not granted. */
+      missingScopes: missingSlackFeatureScopes(connection.scopes),
     })),
     linear: connections.linear.map((connection) => ({
       id: connection.id,

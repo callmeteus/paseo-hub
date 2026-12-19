@@ -12,6 +12,11 @@ import {
   SlackEventCallbackSchema,
   SLACK_THREAD_SIGNAL_SOURCE,
 } from "../../events.js";
+import {
+  normalizeSlackReactionEvent,
+  SLACK_REACTION_SOURCE,
+  slackReactionDeliveryId,
+} from "../../reaction.js";
 
 export interface SlackEventIntakeOptions {
   appId: string;
@@ -113,6 +118,11 @@ export async function intakeSlackEvent(
     await noteSlackAgentSessionStopped(stopped);
     return;
   }
+  const reaction = normalizeSlackReactionEvent(callback.data);
+  if (reaction !== undefined) {
+    await intakeSlackReaction(reaction, signatureHash, handlers, options);
+    return;
+  }
   const normalizedEvent = normalizeSlackEvent(callback.data);
   // A dropped message never reaches the trigger log. Say why, without the text.
   if (normalizedEvent === undefined) {
@@ -166,6 +176,43 @@ export async function intakeSlackEvent(
     source,
     deliveryId,
     resourceId: normalizedEvent.teamId,
+    acceptance,
+    ...(process.env["NODE_ENV"] === "production" ? { debugHandlerCount: handlers.size } : {}),
+  });
+  await dispatchAcceptedEvents(acceptance, handlers);
+}
+
+/**
+ * Keeps one receipt per reaction. Whether the reactor is a bot and whether the message is the
+ * bot's own is decided by the trigger, which knows the connection's bot user.
+ *
+ * @param reaction - Normalized `reaction_added`
+ * @param signatureHash - Hash of the delivery envelope
+ * @param handlers - Triggers that receive the event
+ * @param options - Receipt store
+ * @returns Nothing.
+ */
+async function intakeSlackReaction(
+  reaction: NonNullable<ReturnType<typeof normalizeSlackReactionEvent>>,
+  signatureHash: string,
+  handlers: ReadonlySet<TriggerHandler>,
+  options: SlackEventIntakeOptions,
+): Promise<void> {
+  const deliveryId = slackReactionDeliveryId(reaction);
+  const acceptance = await options.accept({
+    teamId: reaction.teamId,
+    deliveryId,
+    signatureHash,
+    source: SLACK_REACTION_SOURCE,
+    payload: reaction,
+    receivedAt: new Date(reaction.eventTime * 1_000),
+    ...(handlers.size === 0 ? { dropReason: "configuration_unavailable" } : {}),
+  });
+  logProviderEventIntake({
+    provider: "slack",
+    source: SLACK_REACTION_SOURCE,
+    deliveryId,
+    resourceId: reaction.teamId,
     acceptance,
     ...(process.env["NODE_ENV"] === "production" ? { debugHandlerCount: handlers.size } : {}),
   });

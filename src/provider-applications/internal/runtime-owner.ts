@@ -660,7 +660,7 @@ function actionNames(provider: Provider): readonly string[] {
 
 function eventNames(provider: Provider): TriggerProvider["eventNames"] {
   // The dispatcher drops an event that is missing here, before the real provider runs.
-  if (provider === "slack") return ["slack.mention", "slack.message"];
+  if (provider === "slack") return ["slack.mention", "slack.message", "slack.reaction"];
   if (provider === "discord") return ["discord.mention"];
   if (provider === "telegram") return ["telegram.message", "telegram.mention"];
   if (provider === "linear") return ["linear.issue", "linear.comment"];

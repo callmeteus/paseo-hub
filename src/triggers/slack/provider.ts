@@ -57,6 +57,18 @@ import {
   removeReactionIfPresent,
 } from "./react.js";
 import { defaultInputs, matchesInputFilters, parseInvocation } from "../invocation.js";
+import {
+  matchesSlackReactionPlace,
+  matchesSlackReactor,
+  NormalizedSlackReactionEventSchema,
+  requiresBotItem,
+  SLACK_REACTION_SOURCE,
+  SLACK_REACTION_THREAD_REPLIES,
+  slackReactionConversation,
+  slackReactionPrompt,
+  truncateReactedText,
+  type NormalizedSlackReactionEvent,
+} from "./reaction.js";
 
 const ReplyGuardContextSchema = z.object({
   event: z.object({
@@ -102,7 +114,7 @@ interface SlackThreadContextLocator {
 
 export interface SlackMergeData {
   slack: {
-    event_type: "app_mention" | "message";
+    event_type: "app_mention" | "message" | "reaction";
     event_id: string;
     event_ts: string;
     event_time: number;
@@ -130,6 +142,24 @@ export interface SlackMergeData {
     assistant_thread?: true;
     /** Present when the person wrote in a one-to-one direct message. */
     direct_message?: true;
+    /**
+     * Present on a `slack.reaction` run. `trigger_message` is then the reacted message's place
+     * (channel, ts, thread) with the reactor as author, so guardrails and requester checks read it.
+     */
+    reaction?: SlackReactionMergeData;
+  };
+}
+
+interface SlackReactionMergeData {
+  name: string;
+  raw: string;
+  reactor: { id: string; name?: string | undefined };
+  message: {
+    channel: { id: string };
+    ts: string;
+    /** Root of the thread the reacted message is in. Absent outside a thread or when unread. */
+    thread_ts?: string | undefined;
+    author: { id: string; name?: string | undefined } | null;
   };
 }
 
@@ -160,6 +190,19 @@ export interface SlackMaterializedContext {
     event_type: SlackMergeData["slack"]["event_type"];
     /** Present when the person wrote in a one-to-one direct message. */
     direct_message?: true;
+    /** `slack.reaction`: the emoji, normalized (`+1`) and as Slack sent it. */
+    reaction?: { name: string; raw: string };
+    /** `slack.reaction`: the person who reacted. */
+    reactor?: { id: string; name?: string | undefined };
+    /** `slack.reaction`: the message that received the reaction. */
+    reacted_message?: {
+      channel: string;
+      ts: string;
+      thread_ts?: string | undefined;
+      author: { id: string; name?: string | undefined } | null;
+      text: string;
+      permalink: string | null;
+    };
   };
 }
 
@@ -414,12 +457,281 @@ export function createSlackTriggerProvider(options: {
     };
   }
 
+  /**
+   * Name and bot flag of one Slack user. A failed lookup leaves the name out and counts the
+   * user as a person: the bot's own user is refused before any lookup.
+   */
+  async function slackUserProfile(
+    organizationId: string,
+    teamId: string,
+    userId: string,
+  ): Promise<{ name?: string | undefined; isBot: boolean }> {
+    try {
+      if (options.client.lookupUser !== undefined) {
+        return (
+          (await options.client.lookupUser({ organizationId, teamId, userId })) ?? { isBot: false }
+        );
+      }
+      if (options.client.lookupUserName === undefined) return { isBot: false };
+      const name = await options.client.lookupUserName({ organizationId, teamId, userId });
+      return { ...(name === undefined ? {} : { name }), isBot: false };
+    } catch (error) {
+      reportFailure(
+        error,
+        { operation: "slack.user.lookup", component: "triggers", provider: "slack" },
+        { diagnostic: { teamId, userId } },
+      );
+      return { isBot: false };
+    }
+  }
+
+  async function readReactedMessage(
+    organizationId: string,
+    event: { teamId: string; channelId: string; messageTs: string },
+  ) {
+    if (options.client.readMessage === undefined) return undefined;
+    try {
+      return await options.client.readMessage({
+        organizationId,
+        teamId: event.teamId,
+        channelId: event.channelId,
+        messageTs: event.messageTs,
+      });
+    } catch (error) {
+      reportFailure(
+        error,
+        { operation: "slack.reaction.message.read", component: "triggers", provider: "slack" },
+        { diagnostic: { teamId: event.teamId, channelId: event.channelId } },
+      );
+      return undefined;
+    }
+  }
+
+  /**
+   * A reaction added to a message. Bots never run it, the bot's own user included.
+   *
+   * The filters that need no Slack call run first, so a reaction nobody listens for costs
+   * nothing. The reacted message is read once: it gives the thread to reply in and, when
+   * `item_user` is missing, whether the bot wrote it.
+   */
+  async function matchReaction(
+    trigger: ExternalTrigger,
+  ): Promise<TriggerProviderResult<SlackTriggerContext, SlackOutputContext>> {
+    const received = NormalizedSlackReactionEventSchema.parse(trigger.payload);
+    const botUserId = await options.botUserIdForWorkspace(trigger.organizationId, received.teamId);
+    if (botUserId === undefined) return "configuration_unavailable";
+    const stored = await options
+      .configurationStoreForProject(trigger.projectId)
+      .getRevision(trigger.configurationRevisionId);
+    if (stored === undefined) return "configuration_unavailable";
+    const candidates = stored.configuration.triggers.filter(
+      (candidate) => candidate.on === SLACK_REACTION_SOURCE,
+    );
+    if (candidates.length === 0) return "no_trigger_for_source";
+    if (received.reactor.id === botUserId) return "trigger_filters_rejected";
+    const placed = candidates.filter((candidate) =>
+      matchesSlackReactionPlace(received, candidate.filters, trigger.connectionId),
+    );
+    if (placed.length === 0) return "trigger_filters_rejected";
+    const reactor = await slackUserProfile(
+      trigger.organizationId,
+      received.teamId,
+      received.reactor.id,
+    );
+    if (reactor.isBot) return "trigger_filters_rejected";
+    const event: NormalizedSlackReactionEvent = {
+      ...received,
+      reactor: {
+        id: received.reactor.id,
+        ...(reactor.name === undefined ? {} : { username: reactor.name }),
+      },
+    };
+    const allowed = placed.filter((candidate) => matchesSlackReactor(event, candidate.filters));
+    if (allowed.length === 0) return "trigger_filters_rejected";
+    const message = await readReactedMessage(trigger.organizationId, event);
+    const authorId = event.itemUser ?? message?.author.id;
+    const accepted = allowed.filter(
+      (candidate) => !requiresBotItem(candidate.filters) || authorId === botUserId,
+    );
+    if (accepted.length === 0) return "trigger_filters_rejected";
+    const authorName =
+      authorId === undefined
+        ? undefined
+        : (await slackUserProfile(trigger.organizationId, event.teamId, authorId)).name;
+    const author =
+      authorId === undefined
+        ? undefined
+        : { id: authorId, ...(authorName === undefined ? {} : { name: authorName }) };
+    const prompt = slackReactionPrompt(event, author);
+    return accepted.map((candidate) => {
+      const slackAgent = openingSlackAgentBlock(candidate.steps);
+      const outputContext: SlackOutputContext = {
+        provider: "slack",
+        organizationId: trigger.organizationId,
+        teamId: event.teamId,
+        channelId: event.channelId,
+        threadTs: message?.threadTs ?? event.messageTs,
+        messageTs: event.messageTs,
+        ...(candidate.locale === undefined ? {} : { locale: candidate.locale }),
+        ...(slackAgent === undefined ? {} : { slackAgent }),
+      };
+      return {
+        triggerName: candidate.name,
+        triggerContext: {
+          provider: "slack" as const,
+          target: outputContext,
+          event: buildSlackReactionMergeData(event, {
+            botUserId,
+            connectionId: trigger.connectionId,
+            prompt,
+            threadTs: message?.threadTs,
+            author,
+          }),
+        },
+        outputContext,
+        configurationRevisionId: stored.revision.id,
+        hubConfig: stored.configuration,
+        conversation: slackReactionConversation(event),
+        invocation: {
+          status: "accepted" as const,
+          prompt,
+          inputs: defaultInputs(candidate.inputs),
+        },
+      };
+    });
+  }
+
+  /**
+   * The context of a reaction run: what was rated, by whom, and the thread around it.
+   *
+   * The message is read again here, so the agent sees its current text. The thread keeps the
+   * root and the newest {@link SLACK_REACTION_THREAD_REPLIES} replies.
+   */
+  async function materializeReactionContext(
+    launch: {
+      executionId: string;
+      organizationId: string;
+      providerEventReceiptId: string;
+      triggerContext: SlackTriggerContext;
+    },
+    reaction: SlackReactionMergeData,
+  ): Promise<SlackMaterializedContext> {
+    const event = launch.triggerContext.event.slack;
+    const place = {
+      teamId: event.team.id,
+      channelId: reaction.message.channel.id,
+      messageTs: reaction.message.ts,
+    };
+    const message = await readReactedMessage(launch.organizationId, place);
+    const threadTs = message?.threadTs ?? reaction.message.thread_ts;
+    const author =
+      reaction.message.author ?? (message === undefined ? null : { id: message.author.id });
+    const permalink = await readPermalink(launch.organizationId, place);
+    const thread = await readReactionThread(launch, place, threadTs ?? place.messageTs);
+    return {
+      slack: {
+        thread,
+        ...triggerMessageContext(event),
+        reaction: { name: reaction.name, raw: reaction.raw },
+        reactor: reaction.reactor,
+        reacted_message: {
+          channel: place.channelId,
+          ts: place.messageTs,
+          ...(threadTs === undefined ? {} : { thread_ts: threadTs }),
+          author,
+          text: truncateReactedText(message?.text ?? ""),
+          permalink: permalink ?? null,
+        },
+      },
+    };
+  }
+
+  async function readPermalink(
+    organizationId: string,
+    place: { teamId: string; channelId: string; messageTs: string },
+  ): Promise<string | undefined> {
+    if (options.client.readPermalink === undefined) return undefined;
+    try {
+      return await options.client.readPermalink({ organizationId, ...place });
+    } catch (error) {
+      reportFailure(
+        error,
+        { operation: "slack.reaction.permalink", component: "triggers", provider: "slack" },
+        { diagnostic: { teamId: place.teamId, channelId: place.channelId } },
+      );
+      return undefined;
+    }
+  }
+
+  async function readReactionThread(
+    launch: {
+      executionId: string;
+      organizationId: string;
+      providerEventReceiptId: string;
+      triggerContext: SlackTriggerContext;
+    },
+    place: { teamId: string; channelId: string },
+    threadTs: string,
+  ): Promise<SlackMaterializedContext["slack"]["thread"]> {
+    if (options.client.readThreadMessages === undefined) {
+      return { status: "unavailable", messages: [] };
+    }
+    let history;
+    try {
+      history = await options.client.readThreadMessages({
+        organizationId: launch.organizationId,
+        teamId: place.teamId,
+        channelId: place.channelId,
+        threadTs,
+        // Everything up to now: the replies after the rated message explain the rating too.
+        beforeTs: `${String(Math.floor(Date.now() / 1_000) + 60)}.000000`,
+      });
+    } catch (error) {
+      reportFailure(
+        error,
+        { operation: "slack.thread.hydrate", component: "triggers", provider: "slack" },
+        { diagnostic: { teamId: place.teamId, channelId: place.channelId } },
+      );
+      return { status: "unavailable", messages: [] };
+    }
+    const [root, ...replies] = history.messages;
+    const kept = root === undefined ? [] : [root, ...replies.slice(-SLACK_REACTION_THREAD_REPLIES)];
+    const event = launch.triggerContext.event.slack;
+    const messages = await Promise.all(
+      kept.map(async (item) => ({
+        ts: item.ts,
+        content: item.content,
+        author: item.author,
+        channel: { id: place.channelId },
+        created_at: item.createdAt,
+        attachments: await registerAttachments(
+          item.attachments,
+          launch.providerEventReceiptId,
+          launch.organizationId,
+          event.team.id,
+          event.connection_id,
+          launch.executionId,
+          options.attachments,
+        ),
+      })),
+    );
+    return { status: history.complete ? "available" : "incomplete", messages };
+  }
+
   return {
     name: "slack",
-    eventNames: ["slack.mention", "slack.message", SLACK_THREAD_SIGNAL_SOURCE],
+    eventNames: [
+      "slack.mention",
+      "slack.message",
+      SLACK_THREAD_SIGNAL_SOURCE,
+      SLACK_REACTION_SOURCE,
+    ],
     async match(trigger) {
       if (trigger.source === SLACK_THREAD_SIGNAL_SOURCE) {
         return matchThreadSignal(trigger);
+      }
+      if (trigger.source === SLACK_REACTION_SOURCE) {
+        return matchReaction(trigger);
       }
       const rawEvent = await includeReadableForwards(
         NormalizedSlackMentionEventSchema.parse(trigger.payload),
@@ -513,6 +825,9 @@ export function createSlackTriggerProvider(options: {
     },
     async materializeContext(launch): Promise<SlackMaterializedContext> {
       const event = launch.triggerContext.event.slack;
+      if (event.reaction !== undefined) {
+        return materializeReactionContext(launch, event.reaction);
+      }
       const locator = event.trigger_thread_context;
       if (locator.status === "not_applicable") {
         // A channel message has no earlier thread. Show the message that started it,
@@ -951,6 +1266,69 @@ function buildSlackMergeData(
 }
 
 /**
+ * Stored context of a reaction run.
+ *
+ * `trigger_message` is the place of the reacted message with the reactor as its author: the
+ * guardrails read that channel and thread, and the reactor is the person who asked.
+ *
+ * @param event - Normalized reaction, with the reactor's username when it was looked up
+ * @param details - Bot, connection, prompt line, and what the message read told
+ * @returns Merge data for the trigger context
+ */
+function buildSlackReactionMergeData(
+  event: NormalizedSlackReactionEvent,
+  details: {
+    botUserId: string;
+    connectionId: string | null | undefined;
+    prompt: string;
+    threadTs: string | undefined;
+    author: { id: string; name?: string | undefined } | undefined;
+  },
+): SlackMergeData {
+  const thread =
+    details.threadTs === undefined || details.threadTs === event.messageTs
+      ? null
+      : { ts: details.threadTs };
+  return {
+    slack: {
+      event_type: "reaction",
+      event_id: event.id,
+      event_ts: event.eventTs,
+      event_time: event.eventTime,
+      connection_id: details.connectionId ?? null,
+      team: { id: event.teamId },
+      app: { id: event.appId },
+      bot: { id: details.botUserId },
+      trigger_message: {
+        ts: event.messageTs,
+        content: details.prompt,
+        body: details.prompt,
+        author: event.reactor,
+        channel: { id: event.channelId },
+        thread,
+        created_at: event.createdAt,
+        attachments: [],
+      },
+      trigger_thread_context: { status: "not_applicable" },
+      reaction: {
+        name: event.reaction.name,
+        raw: event.reaction.raw,
+        reactor: {
+          id: event.reactor.id,
+          ...(event.reactor.username === undefined ? {} : { name: event.reactor.username }),
+        },
+        message: {
+          channel: { id: event.channelId },
+          ts: event.messageTs,
+          ...(details.threadTs === undefined ? {} : { thread_ts: details.threadTs }),
+          author: details.author ?? null,
+        },
+      },
+    },
+  };
+}
+
+/**
  * The continuation scope for this Slack arrival.
  *
  * A channel uses the thread, or the message that opened it. A direct message uses the
@@ -1087,14 +1465,17 @@ async function finishSlackAgentLifecycle(
   kind: "success" | "failure",
   failureReason?: string,
 ): Promise<void> {
-  const target =
-    slackAgentTarget(context, outputContext) ??
-    slackAgentTargetFromOpenBook({
-      organizationId: context.target.organizationId,
-      teamId: context.target.teamId,
-      channelId: context.target.channelId,
-      threadTs: context.target.threadTs,
-    });
+  // A reaction run never opens a session. The one open in that thread belongs to another run.
+  const openBook =
+    context.event.slack.reaction === undefined
+      ? slackAgentTargetFromOpenBook({
+          organizationId: context.target.organizationId,
+          teamId: context.target.teamId,
+          channelId: context.target.channelId,
+          threadTs: context.target.threadTs,
+        })
+      : undefined;
+  const target = slackAgentTarget(context, outputContext) ?? openBook;
   if (target === undefined || slackAgentRunFellBack(target)) {
     await publishAssistantStatus(client, context, "");
     return;

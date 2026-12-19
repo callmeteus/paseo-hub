@@ -66,6 +66,7 @@ function connectionFor(
 const EVENTS = {
   "slack.mention": event("slack", "Slack mention"),
   "slack.message": event("slack", "New message in channel"),
+  "slack.reaction": event("slack", "Reaction on a Slack message"),
   "telegram.mention": event("telegram", "Telegram mention"),
   "telegram.message": event("telegram", "Telegram message"),
   "discord.mention": event("discord", "Discord mention"),
@@ -113,11 +114,13 @@ export function eventDefinition(eventId: EditorEvent): EventDefinition {
 
 /**
  * Slack and Telegram events match message text. The form edits that pattern per event.
+ * A Slack reaction has no text; its emoji filters stay in YAML.
  *
  * @param event - Event the form is editing
  * @returns Whether the event has a message pattern
  */
 export function eventEditsMessage(name: EditorEvent): boolean {
+  if (name === "slack.reaction") return false;
   const provider = eventDefinition(name).provider;
   return provider === "slack" || provider === "telegram";
 }

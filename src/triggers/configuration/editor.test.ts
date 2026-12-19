@@ -70,6 +70,39 @@ run:
 `;
 
 describe("trigger form YAML bridge", () => {
+  test("keeps the reaction filters of a slack.reaction document through the form", () => {
+    const yaml = `name: reaction-lesson
+enabled: true
+on:
+  slack.reaction:
+    connection: slack-t1
+    filters:
+      reactions: ["+1", "-1"]
+      channels: ["*"]
+      from_users: ["*"]
+      item_from_bot: true
+run:
+  target:
+    daemon: office
+    cwd: /workspace
+  agent:
+    provider: opencode
+    mode: default
+  prompt: Turn the reaction into a lesson.
+`;
+    const projection = projectTriggerForm(yaml);
+    if (projection.status !== "editable") {
+      expect(projection.status).toBe("yaml");
+      return;
+    }
+    expect(patchTriggerYaml(yaml, projection.value)).toBe(yaml);
+    const renamed = patchTriggerYaml(yaml, { ...projection.value, name: "reaction-lessons" });
+    const parsed = TriggerDocumentSchema.parse(parseDocument(renamed).toJS());
+    expect(parsed.on["slack.reaction"]?.filters?.reactions).toEqual(["+1", "-1"]);
+    expect(parsed.on["slack.reaction"]?.filters?.item_from_bot).toBe(true);
+    expect(parsed.on["slack.reaction"]?.filters?.regex).toBeUndefined();
+  });
+
   test("returns the original YAML byte-for-byte when the form did not change", () => {
     const projection = projectTriggerForm(ADVANCED);
     expect(projection.status).toBe("editable");

@@ -369,6 +369,111 @@ describe("Slack Web API client", () => {
     );
   });
 
+  it("reads a thread reply by its timestamp with the attachment text", async () => {
+    const urls: string[] = [];
+    const client = createSlackBotClient({
+      tokenForWorkspace: () => Promise.resolve("xoxb-secret"),
+      fetch: async (input) => {
+        urls.push(requestUrl(input));
+        // Slack returns the thread root with the reply it was asked for.
+        return Response.json({
+          ok: true,
+          messages: [
+            { ts: "1700000000.000000", thread_ts: "1700000000.000000", text: "root", user: "U1" },
+            {
+              ts: "1700000000.000005",
+              thread_ts: "1700000000.000000",
+              text: "Use staging.",
+              user: "UBOT",
+              bot_id: "B1",
+              attachments: [{ text: "card body" }],
+            },
+          ],
+        });
+      },
+    });
+
+    const message = await client.readMessage?.({
+      organizationId: "org-1",
+      teamId: "T1",
+      channelId: "C1",
+      messageTs: "1700000000.000005",
+    });
+
+    assert.deepEqual(message, {
+      ts: "1700000000.000005",
+      threadTs: "1700000000.000000",
+      author: { id: "UBOT" },
+      fromBot: true,
+      text: "Use staging.\n\ncard body",
+    });
+    assert.equal(urls.length, 1);
+    const url = new URL(urls[0]!);
+    assert.equal(url.pathname, "/api/conversations.replies");
+    assert.equal(url.searchParams.get("ts"), "1700000000.000005");
+    assert.equal(url.searchParams.get("inclusive"), "true");
+  });
+
+  it("falls back to channel history when Slack refuses the thread read", async () => {
+    const methods: string[] = [];
+    const client = createSlackBotClient({
+      tokenForWorkspace: () => Promise.resolve("xoxb-secret"),
+      fetch: async (input) => {
+        const method = new URL(requestUrl(input)).pathname;
+        methods.push(method);
+        if (method.endsWith("conversations.replies")) {
+          return Response.json({ ok: false, error: "thread_not_found" });
+        }
+        return Response.json({
+          ok: true,
+          messages: [{ ts: "1700000000.000007", text: "top level", user: "U2" }],
+        });
+      },
+    });
+
+    const message = await client.readMessage?.({
+      organizationId: "org-1",
+      teamId: "T1",
+      channelId: "C1",
+      messageTs: "1700000000.000007",
+    });
+
+    assert.deepEqual(message, {
+      ts: "1700000000.000007",
+      author: { id: "U2" },
+      fromBot: false,
+      text: "top level",
+    });
+    assert.deepEqual(methods, ["/api/conversations.replies", "/api/conversations.history"]);
+  });
+
+  it("reads a permalink and whether a user is a bot", async () => {
+    const client = createSlackBotClient({
+      tokenForWorkspace: () => Promise.resolve("xoxb-secret"),
+      fetch: async (input) => {
+        const method = new URL(requestUrl(input)).pathname;
+        if (method.endsWith("chat.getPermalink")) {
+          return Response.json({ ok: true, permalink: "https://acme.slack.com/archives/C1/p1" });
+        }
+        return Response.json({ ok: true, user: { name: "kevin", is_bot: true } });
+      },
+    });
+
+    assert.equal(
+      await client.readPermalink?.({
+        organizationId: "org-1",
+        teamId: "T1",
+        channelId: "C1",
+        messageTs: "1700000000.000001",
+      }),
+      "https://acme.slack.com/archives/C1/p1",
+    );
+    assert.deepEqual(
+      await client.lookupUser?.({ organizationId: "org-1", teamId: "T1", userId: "UBOT" }),
+      { name: "kevin", isBot: true },
+    );
+  });
+
   it("reads forwarded layers inside a thread reply", async () => {
     const client = createSlackBotClient({
       tokenForWorkspace: () => Promise.resolve("xoxb-secret"),

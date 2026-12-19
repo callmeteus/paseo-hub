@@ -102,6 +102,16 @@ export const TriggerFilterSchema = z
     direct_messages: z.boolean().optional(),
     /** When true, a Slack message from another app can run this trigger. Off when omitted. */
     include_bots: z.boolean().optional(),
+    /**
+     * `slack.reaction`: emoji names that run this trigger, such as `+1`. Aliases (`thumbsup`)
+     * and skin tones (`+1::skin-tone-3`) match the same emoji. Absent matches every reaction.
+     */
+    reactions: z.array(z.string().min(1)).min(1).optional(),
+    /**
+     * `slack.reaction`: when true, only a reaction on a message this connection's bot posted
+     * runs the trigger. On when omitted.
+     */
+    item_from_bot: z.boolean().optional(),
     /** When true, a matching event stops any running execution in the same conversation. */
     interrupt_active_thread_execution: z.boolean().optional(),
     /**

@@ -21,6 +21,31 @@ export const SLACK_REQUIRED_BOT_SCOPES = [
 ] as const;
 
 /**
+ * Bot scopes a feature needs, requested at installation but not required.
+ *
+ * `reactions:read` delivers `reaction_added` for `slack.reaction`. A workspace installed before
+ * it keeps working for every other event; the connection shows the missing scope instead.
+ */
+export const SLACK_FEATURE_BOT_SCOPES = ["reactions:read"] as const;
+
+/** Every bot scope the install link and the app manifest ask for, in manifest order. */
+export const SLACK_REQUESTED_BOT_SCOPES: readonly string[] = [
+  ...SLACK_REQUIRED_BOT_SCOPES,
+  ...SLACK_FEATURE_BOT_SCOPES,
+].sort();
+
+/**
+ * Feature scopes a workspace has not granted.
+ *
+ * @param scopes - Bot scopes stored for the workspace
+ * @returns The missing feature scopes, empty when every one is granted
+ */
+export function missingSlackFeatureScopes(scopes: readonly string[]): string[] {
+  const granted = new Set(scopes);
+  return SLACK_FEATURE_BOT_SCOPES.filter((scope) => !granted.has(scope));
+}
+
+/**
  * Scopes a saved workspace needs before Hub accepts its events and posts a reply.
  *
  * Channel listing stays on the install grant. An older workspace that has not been
@@ -115,7 +140,7 @@ export function createSlackConnectionClient(options: {
     authorizationUrl(state) {
       const parameters = new URLSearchParams({
         client_id: options.clientId,
-        scope: SLACK_REQUIRED_BOT_SCOPES.join(","),
+        scope: SLACK_REQUESTED_BOT_SCOPES.join(","),
         redirect_uri: redirectUri,
         state,
       });

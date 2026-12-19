@@ -45,6 +45,7 @@ import {
 } from "../triggers/slack/text-filter.js";
 import { GuardrailsSchema, type Guardrail } from "../workflows/guardrails.js";
 import { SlackAgentBlockSchema, type SlackAgentBlock } from "../triggers/slack/agent-block.js";
+import { assertEventReadsReactionFilters } from "../triggers/slack/reaction.js";
 import { outputDestinationIssues } from "../triggers/slack/post-destination.js";
 import { LocaleSchema, type Locale } from "../i18n/messages.js";
 import {
@@ -207,6 +208,16 @@ const AuthoredTriggerFilterSchema = z
     direct_messages: z.boolean().optional(),
     /** When true, a Slack message from another app can run this trigger. Off when omitted. */
     include_bots: z.boolean().optional(),
+    /**
+     * `slack.reaction`: emoji names that run this trigger, such as `+1`. Aliases (`thumbsup`)
+     * and skin tones (`+1::skin-tone-3`) match the same emoji. Absent matches every reaction.
+     */
+    reactions: z.array(z.string().min(1)).min(1).optional(),
+    /**
+     * `slack.reaction`: when true, only a reaction on a message this connection's bot posted
+     * runs the trigger. On when omitted.
+     */
+    item_from_bot: z.boolean().optional(),
     /**
      * When true, a matching event stops any running execution in the same conversation.
      * The condition that counts as a match is written in the trigger's own filters.
@@ -978,6 +989,7 @@ function compileTrigger(
             const filters = trigger.filters;
             if (filters === undefined) throw new Error(`${trigger.on} filters are missing`);
             assertEventReadsTextFilters(trigger.on, filters);
+            assertEventReadsReactionFilters(trigger.on, filters);
             return migrateSlackTextFilter({ on: trigger.on, filters }).filters ?? filters;
           }),
         }),

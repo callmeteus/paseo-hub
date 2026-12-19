@@ -51,6 +51,35 @@ const SlackFileInfoSchema = SlackApiResponseSchema.extend({
 const SlackUserInfoSchema = SlackApiResponseSchema.extend({
   user: z.object({ name: z.string().min(1).max(255) }).optional(),
 });
+const SlackUserProfileSchema = SlackApiResponseSchema.extend({
+  user: z
+    .object({
+      name: z.string().min(1).max(255).optional(),
+      is_bot: z.boolean().optional(),
+    })
+    .optional(),
+});
+const SlackReadMessageSchema = SlackApiResponseSchema.extend({
+  messages: z
+    .array(
+      z
+        .object({
+          ts: z.string().regex(/^\d+\.\d+$/u),
+          thread_ts: z
+            .string()
+            .regex(/^\d+\.\d+$/u)
+            .optional(),
+          user: z.string().min(1).max(255).optional(),
+          bot_id: z.string().min(1).max(255).optional(),
+          subtype: z.string().optional(),
+        })
+        .passthrough(),
+    )
+    .optional(),
+});
+const SlackPermalinkSchema = SlackApiResponseSchema.extend({
+  permalink: z.string().min(1).optional(),
+});
 const SlackChannelInfoSchema = SlackApiResponseSchema.extend({
   channel: z.object({ name: z.string().min(1).max(255).optional() }).optional(),
 });
@@ -131,6 +160,25 @@ export interface SlackThreadReadResult {
   complete: boolean;
 }
 
+/** One message read by its channel and timestamp, wherever it sits in a thread. */
+export interface SlackReadMessage {
+  ts: string;
+  /** Root of the thread the message belongs to. Absent for a message outside a thread. */
+  threadTs?: string | undefined;
+  /** The Slack user that posted it. An app message carries its bot user. */
+  author: { id: string };
+  /** True when an app posted the message. */
+  fromBot: boolean;
+  /** Text, plus the text of attachments and blocks, the way a thread message reads. */
+  text: string;
+}
+
+/** What `users.info` says about one Slack user. */
+export interface SlackUserProfile {
+  name?: string | undefined;
+  isBot: boolean;
+}
+
 export interface SlackBotClient {
   /**
    * Posts a message. The result carries `ts` when the app needs to edit that
@@ -177,6 +225,23 @@ export interface SlackBotClient {
     channelId: string;
     messageTs: string;
   }): Promise<unknown>;
+  /**
+   * Reads one message by channel and timestamp. A thread reply is found too, which
+   * `conversations.history` alone does not return.
+   */
+  readMessage?(input: {
+    organizationId: string;
+    teamId: string;
+    channelId: string;
+    messageTs: string;
+  }): Promise<SlackReadMessage | undefined>;
+  /** Link to one message, from `chat.getPermalink`. */
+  readPermalink?(input: {
+    organizationId: string;
+    teamId: string;
+    channelId: string;
+    messageTs: string;
+  }): Promise<string | undefined>;
   readThreadMessages?(input: {
     organizationId: string;
     teamId: string;
@@ -191,6 +256,12 @@ export interface SlackBotClient {
     teamId: string;
     userId: string;
   }): Promise<string | undefined>;
+  /** Name and bot flag of one user, from `users.info`. */
+  lookupUser?(input: {
+    organizationId: string;
+    teamId: string;
+    userId: string;
+  }): Promise<SlackUserProfile | undefined>;
   lookupChannelName?(input: {
     organizationId: string;
     teamId: string;
@@ -673,6 +744,80 @@ export function createSlackBotClient(options: {
     return result.user?.name;
   }
 
+  async function lookupUser(input: {
+    organizationId: string;
+    teamId: string;
+    userId: string;
+  }): Promise<SlackUserProfile | undefined> {
+    const result = SlackUserProfileSchema.parse(
+      await callForm(input.organizationId, input.teamId, "users.info", { user: input.userId }),
+    );
+    if (!result.ok) throw new Error(`Slack API ${result.error ?? "unknown_error"}`);
+    if (result.user === undefined) return undefined;
+    return {
+      ...(result.user.name === undefined ? {} : { name: result.user.name }),
+      isBot: result.user.is_bot === true,
+    };
+  }
+
+  /**
+   * Reads one message wherever it is.
+   *
+   * `conversations.replies` returns a thread reply and a message outside a thread alike.
+   * `conversations.history` is the fallback for a channel that refuses the first call.
+   */
+  async function readMessage(input: {
+    organizationId: string;
+    teamId: string;
+    channelId: string;
+    messageTs: string;
+  }): Promise<SlackReadMessage | undefined> {
+    const window = {
+      channel: input.channelId,
+      latest: input.messageTs,
+      oldest: input.messageTs,
+      inclusive: "true",
+      limit: "2",
+    };
+    for (const method of ["conversations.replies", "conversations.history"] as const) {
+      const result = SlackReadMessageSchema.parse(
+        await queryJson(
+          input.organizationId,
+          input.teamId,
+          method,
+          method === "conversations.replies" ? { ...window, ts: input.messageTs } : window,
+        ),
+      );
+      if (!result.ok) continue;
+      const message = result.messages?.find((candidate) => candidate.ts === input.messageTs);
+      if (message === undefined) continue;
+      return {
+        ts: message.ts,
+        ...(message.thread_ts === undefined ? {} : { threadTs: message.thread_ts }),
+        author: { id: message.user ?? message.bot_id ?? "unknown" },
+        fromBot: message.bot_id !== undefined || message.subtype === "bot_message",
+        text: readSlackMessageText(message),
+      };
+    }
+    return undefined;
+  }
+
+  async function readPermalink(input: {
+    organizationId: string;
+    teamId: string;
+    channelId: string;
+    messageTs: string;
+  }): Promise<string | undefined> {
+    const result = SlackPermalinkSchema.parse(
+      await queryJson(input.organizationId, input.teamId, "chat.getPermalink", {
+        channel: input.channelId,
+        message_ts: input.messageTs,
+      }),
+    );
+    if (!result.ok) throw new Error(`Slack API ${result.error ?? "unknown_error"}`);
+    return result.permalink;
+  }
+
   async function lookupChannelName(input: {
     organizationId: string;
     teamId: string;
@@ -988,7 +1133,10 @@ export function createSlackBotClient(options: {
       }),
     readThreadMessages,
     readSharedMessage,
+    readMessage,
+    readPermalink,
     lookupUserName,
+    lookupUser,
     lookupChannelName,
     listUserGroupNames,
     downloadAttachment,

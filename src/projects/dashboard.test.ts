@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import type { AuthServer } from "../auth/server.js";
 import { createMemoryDatabase } from "../db/memory.js";
+import {
+  SLACK_REQUESTED_BOT_SCOPES,
+  SLACK_REQUIRED_BOT_SCOPES,
+} from "../providers/slack/client.js";
 import { ProjectDashboard } from "./dashboard.js";
 
 describe("project dashboard activity read models", () => {
@@ -81,6 +85,59 @@ describe("project dashboard activity read models", () => {
         ],
       );
     }
+  });
+
+  it("names a missing feature scope on a Slack connection without asking to reauthorize", async () => {
+    const database = createMemoryDatabase({
+      memberships: [
+        {
+          userId: "user-1",
+          organizationId: "org-1",
+          organizationName: "Acme",
+          organizationSlug: "acme",
+          membershipId: "membership-1",
+          role: "owner",
+        },
+      ],
+    });
+    const slack = (id: string, scopes: readonly string[]) => ({
+      id,
+      organizationId: "org-1",
+      slug: `slack-${id}`,
+      teamId: `T-${id}`,
+      teamName: id,
+      botUserId: "UBOT",
+      botAccessToken: "xoxb-token",
+      scopes: [...scopes],
+      providerApplicationId: "A1",
+    });
+    database.organizationConnectionUsage = () =>
+      Promise.resolve({
+        github: [],
+        discord: [],
+        linear: [],
+        slack: [
+          slack("current", SLACK_REQUESTED_BOT_SCOPES),
+          slack("older", SLACK_REQUIRED_BOT_SCOPES),
+        ],
+      });
+
+    const snapshot = await new ProjectDashboard(database, accountAuth()).organizationSnapshot(
+      new Request("https://hub.test/o/acme"),
+      { organizationSlug: "acme" },
+    );
+
+    assert.deepEqual(
+      snapshot.connections.slack.map((connection) => ({
+        id: connection.id,
+        requiresReauthorization: connection.requiresReauthorization,
+        missingScopes: connection.missingScopes,
+      })),
+      [
+        { id: "current", requiresReauthorization: false, missingScopes: [] },
+        { id: "older", requiresReauthorization: false, missingScopes: ["reactions:read"] },
+      ],
+    );
   });
 
   it("omits payload-bearing evidence from lists and retains it in detail", async () => {

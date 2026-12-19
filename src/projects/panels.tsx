@@ -377,7 +377,8 @@ function ProviderConnections({
                 <StatusPill
                   tone={
                     connection.status === "suspended" ||
-                    connection.status === "requiresReauthorization"
+                    connection.status === "requiresReauthorization" ||
+                    connection.status === "scopeMissing"
                       ? "warning"
                       : "success"
                   }
@@ -841,10 +842,11 @@ function connectionRows(data: OrganizationSnapshot) {
       provider: "slack" as const,
       id: connection.id,
       name: connection.teamName,
-      externalId: undefined,
-      status: connection.requiresReauthorization
-        ? ("requiresReauthorization" as const)
-        : ("connected" as const),
+      externalId:
+        connection.missingScopes.length === 0
+          ? undefined
+          : `${connection.missingScopes.join(", ")} not granted · reinstall the Slack app for slack.reaction`,
+      status: slackConnectionStatus(connection),
     })),
     ...data.connections.linear.map((connection) => ({
       provider: "linear" as const,
@@ -857,6 +859,20 @@ function connectionRows(data: OrganizationSnapshot) {
     })),
   ];
 }
+/**
+ * A missing feature scope is a warning, not a reauthorization: every other event still works.
+ *
+ * @param connection - Slack connection from the snapshot
+ * @returns The row status
+ */
+function slackConnectionStatus(connection: {
+  requiresReauthorization: boolean;
+  missingScopes: readonly string[];
+}) {
+  if (connection.requiresReauthorization) return "requiresReauthorization" as const;
+  return connection.missingScopes.length === 0 ? ("connected" as const) : ("scopeMissing" as const);
+}
+
 function providerLabel(provider: ConnectionProviderName) {
   if (provider === "github") return "GitHub";
   if (provider === "discord") return "Discord";
@@ -865,6 +881,7 @@ function providerLabel(provider: ConnectionProviderName) {
 
 /** The one connection status a sentence-cased machine value gets wrong. */
 function connectionStatusLabel(status: string): string {
+  if (status === "scopeMissing") return "Scope missing";
   return status === "requiresReauthorization" ? "Reauthorization required" : statusLabel(status);
 }
 

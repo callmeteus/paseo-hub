@@ -383,7 +383,7 @@ describe("a thread signal that is not a mention", () => {
     assert.equal(result, "trigger_filters_rejected");
   });
 
-  it("does not accept a reaction as a trigger event", async () => {
+  it("keeps a reaction out of the thread: it is its own slack.reaction event", async () => {
     const collected = newHarness();
     await intake(
       {
@@ -402,8 +402,10 @@ describe("a thread signal that is not a mention", () => {
       },
       collected,
     );
-    assert.deepEqual(collected.accepted, []);
-    assert.deepEqual(collected.dispatched, []);
+    assert.deepEqual(
+      collected.accepted.map((event) => event.source),
+      ["slack.reaction"],
+    );
   });
 
   it("still reaches the interruption trigger of a running execution", async () => {

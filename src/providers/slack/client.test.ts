@@ -64,7 +64,7 @@ describe("Slack connection client", () => {
     assert.equal(authorization.searchParams.get("state"), "random-state");
     assert.equal(
       authorization.searchParams.get("scope"),
-      "app_mentions:read,assistant:write,channels:history,channels:read,chat:write,files:read,groups:history,groups:read,reactions:write,users:read",
+      "app_mentions:read,assistant:write,channels:history,channels:read,chat:write,files:read,groups:history,groups:read,reactions:read,reactions:write,users:read",
     );
     assert.equal(
       authorization.searchParams.get("redirect_uri"),

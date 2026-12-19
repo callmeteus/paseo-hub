@@ -147,6 +147,12 @@ Choose Schedule in the trigger editor to run agents daily or on selected weekday
 local times. See [scheduled triggers](docs/scheduled-triggers.md) for setup, YAML, timezone rules,
 and recovery behavior.
 
+## Slack reaction triggers
+
+`slack.reaction` runs an agent when a person reacts to a message, such as a 👍 or 👎 on the bot's
+answer. See [Slack reaction trigger](docs/slack-reaction-trigger.md) for filters, context, outputs,
+and the Slack app scope and event existing installations must add.
+
 ## Public API
 
 Each Hub serves a self-hosted API reference at `/api/reference` and its generated OpenAPI 3.1 contract at `/api/openapi.json`. The short [public API guide](docs/public-api.md) covers CLI login, versioning, credential scopes, and request correlation.
