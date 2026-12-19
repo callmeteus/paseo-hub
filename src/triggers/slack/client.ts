@@ -5,6 +5,7 @@ import { reportFailure } from "../../failures/index.js";
 import { logger } from "../../logger.js";
 import { readSlackMessageFiles, readSlackMessageText } from "./forwarded-message.js";
 import { toSlackMrkdwn } from "./mrkdwn.js";
+import { buildSlackMessage, isSlackBlocksError } from "./tables.js";
 
 const SlackApiResponseSchema = z
   .object({ ok: z.boolean(), error: z.string().optional() })
@@ -974,6 +975,38 @@ export function createSlackBotClient(options: {
     );
   }
 
+  /**
+   * Posts a message. Without caller blocks, pipe tables in the content become table blocks;
+   * when Slack refuses those blocks, the same message posts once more as text only, with the
+   * tables drawn as code blocks, so the answer is not lost.
+   */
+  async function sendMessage(input: Parameters<SlackBotClient["sendMessage"]>[0]) {
+    const post = (body: Record<string, unknown>) =>
+      postAgentJson(input.organizationId, input.teamId, "chat.postMessage", {
+        channel: input.channelId,
+        thread_ts: input.threadTs,
+        ...body,
+      });
+    if (input.blocks !== undefined) {
+      return post({ text: toSlackMrkdwn(input.content), blocks: input.blocks });
+    }
+    const message = buildSlackMessage(input.content);
+    if (message.blocks === undefined) return post({ text: message.text });
+    const sent = await post({ text: message.text, blocks: message.blocks });
+    if (sent.ok || !isSlackBlocksError(sent.error)) return sent;
+    logger.warn(
+      {
+        provider: "slack",
+        operation: "slack.message.tables",
+        teamId: input.teamId,
+        channelId: input.channelId,
+        error: sent.error,
+      },
+      "Slack refused the table blocks; posting the message as text",
+    );
+    return post({ text: message.text });
+  }
+
   async function updateMessage(input: {
     organizationId: string;
     teamId: string;
@@ -1091,13 +1124,7 @@ export function createSlackBotClient(options: {
   }
 
   return {
-    sendMessage: (input) =>
-      postAgentJson(input.organizationId, input.teamId, "chat.postMessage", {
-        channel: input.channelId,
-        thread_ts: input.threadTs,
-        text: toSlackMrkdwn(input.content),
-        ...(input.blocks === undefined ? {} : { blocks: input.blocks }),
-      }),
+    sendMessage,
     postEphemeral: async (input) => {
       const result = await postAgentJson(input.organizationId, input.teamId, "chat.postEphemeral", {
         channel: input.channelId,

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import type { OutputExecutionInput } from "../../execution-capabilities/outputs.js";
+import { logger } from "../../logger.js";
 import {
   beginSlackAgentRun,
   bindSlackAgentClient,
@@ -1289,10 +1290,74 @@ describe("Slack agent surface", () => {
     assert.ok(sections.length > 1, "a reply past 3000 characters continues in another section");
     for (const section of sections) {
       const text = stringField(section["text"], "text") ?? "";
-      assert.ok(text.length <= 2_900, "every section stays under Slack's limit");
+      assert.ok(text.length <= 3_000, "every section stays under Slack's limit");
     }
     const joined = sections.map((section) => stringField(section["text"], "text") ?? "").join("\n");
     assert.equal(joined, paragraphs.join("\n"));
+  });
+
+  it("keeps a reply's table as a table block when the finish puts the buttons under it", async () => {
+    const { client, calls } = surfaceClient();
+    const block = { display: "plan" as const, feedback: true };
+    const launch = context(block);
+    await beginSlackAgentRun(client, runTarget(block));
+    const reply = createSlackReplyExecutor({ client });
+    await reply({
+      agentExecutionId: "exec-1",
+      toolType: "slack.reply",
+      args: { content: "Resumo:\n\n| Item | Total |\n|---|---|\n| a | 1 |" },
+      outputContext: launch.outputContext,
+      triggerContext: launch.triggerContext,
+    });
+    await runTool(
+      client,
+      "slack.agent.finish",
+      { session: "suspended", choices: [{ label: "Confirmar" }] },
+      launch,
+    );
+    assert.deepEqual(blockTypes(lastCall(calls, "update")?.input.blocks), [
+      "section",
+      "table",
+      "actions",
+      "context_actions",
+    ]);
+  });
+
+  it("puts the buttons under the table as code when Slack refuses the table block", async () => {
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    const { client, calls } = surfaceClient({ refuseTableBlocks: true });
+    const block = { display: "plan" as const, feedback: true };
+    const launch = context(block);
+    await beginSlackAgentRun(client, runTarget(block));
+    await runTool(
+      client,
+      "slack.agent.finish",
+      {
+        session: "suspended",
+        text: "Resumo:\n\n| Item | Total |\n|---|---|\n| a | 1 |",
+        choices: [{ label: "Confirmar" }],
+      },
+      launch,
+    );
+    const posts = calls.filter((call) => call.method === "message");
+    assert.deepEqual(
+      posts.map((call) => blockTypes(call.input.blocks)),
+      [
+        ["section", "table", "actions", "context_actions"],
+        ["section", "actions", "context_actions"],
+      ],
+    );
+    assert.equal(
+      stringField(posts[1]?.input.blocks?.[0]?.["text"], "text"),
+      "Resumo:\n\n```\nItem | Total\n-----+------\na    |     1\n```",
+    );
+    assert.equal(
+      warn.mock.calls.filter(
+        (call) => call[1] === "Slack refused the table blocks; posting the message as text",
+      ).length,
+      1,
+    );
+    warn.mockRestore();
   });
 
   it("posts its own message when the run never replied", async () => {
@@ -1846,6 +1911,8 @@ function surfaceClient(
     startError?: string;
     renameError?: string;
     updateError?: string;
+    /** Answers `invalid_blocks` to a post or an update that carries a table block. */
+    refuseTableBlocks?: boolean;
     /** Error every append answers with, as when Slack already ended the card. */
     appendError?: () => string | undefined;
   } = {},
@@ -1858,14 +1925,22 @@ function surfaceClient(
     if (once && renamed) return { ok: true };
     return { ok: false, error };
   };
+  const refusesTables = (blocks: readonly Record<string, unknown>[] | undefined): boolean =>
+    options.refuseTableBlocks === true && (blocks ?? []).some((block) => block["type"] === "table");
   const client: SlackBotClient = {
     sendMessage: (input) => {
       calls.push({ method: "message", input });
+      if (refusesTables(input.blocks)) {
+        return Promise.resolve({ ok: false, error: "invalid_blocks" });
+      }
       // The reply executor keeps the timestamp to update that message later.
       return Promise.resolve({ ok: true, ts: "1.500" });
     },
     updateMessage: (input) => {
       calls.push({ method: "update", input });
+      if (refusesTables(input.blocks)) {
+        return Promise.resolve({ ok: false, error: "invalid_blocks" });
+      }
       return Promise.resolve(ok(options.updateError));
     },
     addReaction: () => Promise.resolve(),

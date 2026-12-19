@@ -153,6 +153,12 @@ and recovery behavior.
 answer. See [Slack reaction trigger](docs/slack-reaction-trigger.md) for filters, context, outputs,
 and the Slack app scope and event existing installations must add.
 
+## Slack tables
+
+A Markdown pipe table in an agent's Slack message posts as a native Slack table, with a code-block
+copy in the notification text and a text-only retry when Slack refuses the blocks. See
+[Slack tables](docs/slack-tables.md) for the syntax, cell formatting and limits.
+
 ## Public API
 
 Each Hub serves a self-hosted API reference at `/api/reference` and its generated OpenAPI 3.1 contract at `/api/openapi.json`. The short [public API guide](docs/public-api.md) covers CLI login, versioning, credential scopes, and request correlation.

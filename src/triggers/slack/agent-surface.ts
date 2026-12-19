@@ -27,7 +27,7 @@ import type {
   SlackStreamSource,
   SlackStreamTaskStatus,
 } from "./client.js";
-import { toSlackMrkdwn } from "./mrkdwn.js";
+import { isSlackBlocksError, slackContentBlocks } from "./tables.js";
 import {
   slackChoiceBlocks,
   slackFeedbackBlocks,
@@ -50,8 +50,6 @@ import {
  */
 const STREAM_ROTATE_AFTER_MS = 8 * 60 * 1000;
 const PROCESSING_RENEW_AFTER_MS = 50 * 60 * 1000;
-/** A section block holds 3000 characters. The cut leaves room for the boundary. */
-const SECTION_TEXT_LIMIT = 2_900;
 /**
  * How often the native "working" indicator is renewed while a run is in flight.
  *
@@ -1812,19 +1810,13 @@ async function closeModelStream(
     if (!attached) {
       // The labels alone are only a notification fallback; the text the run wrote is a section,
       // so a message with blocks still shows it above the buttons.
-      const body = joinAssistantText(owed, text ?? "");
-      await api.sendMessage({
-        organizationId: target.organizationId,
-        teamId: target.teamId,
-        channelId: target.channelId,
-        threadTs: target.threadTs,
-        content: joinAssistantText(owed, fallback),
-        ...(blocks === undefined
-          ? {}
-          : {
-              blocks: body.length === 0 ? blocks : [...slackTextBlocks(body), ...blocks],
-            }),
-      });
+      await postFinishMessage(
+        api,
+        target,
+        joinAssistantText(owed, fallback),
+        joinAssistantText(owed, text ?? ""),
+        blocks,
+      );
     }
     await setSession(api, target, session);
   } else {
@@ -1872,14 +1864,21 @@ async function attachChoicesToReply(
   if (reply === undefined || api.updateMessage === undefined) return false;
   const content = joinAssistantText(owed, text ?? "");
   const body = content.length === 0 ? reply.text : `${reply.text}\n\n${content}`;
-  const updated = await api.updateMessage({
-    organizationId: target.organizationId,
-    teamId: target.teamId,
-    channelId: target.channelId,
-    messageTs: reply.messageTs,
-    text: body,
-    blocks: [...slackTextBlocks(body), ...blocks],
-  });
+  const sections = slackContentBlocks(body);
+  const update = (bodyBlocks: readonly Record<string, unknown>[]) =>
+    api.updateMessage?.({
+      organizationId: target.organizationId,
+      teamId: target.teamId,
+      channelId: target.channelId,
+      messageTs: reply.messageTs,
+      text: body,
+      blocks: [...bodyBlocks, ...blocks],
+    }) ?? Promise.resolve<SlackApiResult>({ ok: false });
+  let updated = await update(sections.blocks);
+  if (sections.textOnlyBlocks !== undefined && refusedBlocks(updated)) {
+    warnTablesRefused(target, updated.error);
+    updated = await update(sections.textOnlyBlocks);
+  }
   if (updated.ok) return true;
   reportSlackFailure(
     new Error(`Slack API ${updated.error ?? "unknown_error"}`),
@@ -1890,30 +1889,60 @@ async function attachChoicesToReply(
 }
 
 /**
- * Turns markdown into the section blocks Slack accepts.
+ * Posts the finish's own message: the run's text and, when there are any, the buttons.
  *
- * A reply longer than one section continues in the next one, cut on a line boundary so a
- * paragraph is not split mid-sentence.
+ * Without buttons the client turns tables into table blocks itself. With buttons, the body goes
+ * first as section and table blocks; when Slack refuses those, the same message posts once more
+ * with the tables drawn as code blocks.
  *
- * @param text - Markdown body of the message
- * @returns One section block per piece, in order
+ * @param notification - Message text Slack shows in notifications
+ * @param body - Text the run wrote, shown above the buttons
+ * @param blocks - Choice buttons and the feedback line, if any
  */
-function slackTextBlocks(text: string): Record<string, unknown>[] {
-  const blocks: Record<string, unknown>[] = [];
-  let rest = toSlackMrkdwn(text);
-  while (rest.length > SECTION_TEXT_LIMIT) {
-    const boundary = rest.lastIndexOf("\n", SECTION_TEXT_LIMIT);
-    const end = boundary > 0 ? boundary : SECTION_TEXT_LIMIT;
-    blocks.push({
-      type: "section",
-      text: { type: "mrkdwn", text: rest.slice(0, end) },
-    });
-    rest = rest.slice(end).replace(/^\n+/u, "");
+async function postFinishMessage(
+  api: SlackAgentApi,
+  target: SlackAgentRunTarget,
+  notification: string,
+  body: string,
+  blocks: readonly Record<string, unknown>[] | undefined,
+): Promise<void> {
+  const message = {
+    organizationId: target.organizationId,
+    teamId: target.teamId,
+    channelId: target.channelId,
+    threadTs: target.threadTs,
+    content: notification,
+  };
+  if (blocks === undefined) {
+    await api.sendMessage(message);
+    return;
   }
-  if (rest.length > 0) {
-    blocks.push({ type: "section", text: { type: "mrkdwn", text: rest } });
+  if (body.length === 0) {
+    await api.sendMessage({ ...message, blocks });
+    return;
   }
-  return blocks;
+  const sections = slackContentBlocks(body);
+  const sent = await api.sendMessage({ ...message, blocks: [...sections.blocks, ...blocks] });
+  if (sections.textOnlyBlocks === undefined || !refusedBlocks(sent)) return;
+  warnTablesRefused(target, sent?.error);
+  await api.sendMessage({ ...message, blocks: [...sections.textOnlyBlocks, ...blocks] });
+}
+
+function refusedBlocks(result: SlackApiResult | void): result is SlackApiResult {
+  return result !== undefined && !result.ok && isSlackBlocksError(result.error);
+}
+
+function warnTablesRefused(target: SlackAgentRunTarget, error: string | undefined): void {
+  logger.warn(
+    {
+      provider: "slack",
+      operation: "slack.agent.finish.tables",
+      teamId: target.teamId,
+      channelId: target.channelId,
+      error,
+    },
+    "Slack refused the table blocks; posting the message as text",
+  );
 }
 
 /**

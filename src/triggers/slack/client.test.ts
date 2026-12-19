@@ -1002,6 +1002,118 @@ describe("Slack Web API client", () => {
   });
 });
 
+describe("Slack Web API client tables", () => {
+  const report = "**Report**\n\n| Service | Status |\n|---|---|\n| api | ok |";
+  const fallback = "*Report*\n\n```\nService | Status\n--------+-------\napi     | ok\n```";
+
+  const target = { organizationId: "org-1", teamId: "T1", channelId: "C1", threadTs: "1.1" };
+
+  it("posts a message with a table as section and table blocks, with the table as text too", async () => {
+    const { client, bodies } = recordingClient([{ ok: true, ts: "2.2" }]);
+
+    const sent = await client.sendMessage({ ...target, content: report });
+
+    assert.equal(sent?.ts, "2.2");
+    assert.deepEqual(bodies, [
+      {
+        channel: "C1",
+        thread_ts: "1.1",
+        text: fallback,
+        blocks: [
+          { type: "section", text: { type: "mrkdwn", text: "*Report*" } },
+          {
+            type: "table",
+            column_settings: [{ is_wrapped: true }, {}],
+            rows: [
+              [
+                { type: "raw_text", text: "Service" },
+                { type: "raw_text", text: "Status" },
+              ],
+              [
+                { type: "raw_text", text: "api" },
+                { type: "raw_text", text: "ok" },
+              ],
+            ],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("posts the text alone once when Slack refuses the blocks", async () => {
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    const { client, bodies } = recordingClient([
+      { ok: false, error: "invalid_blocks" },
+      { ok: true, ts: "3.3" },
+    ]);
+
+    const sent = await client.sendMessage({ ...target, content: report });
+
+    assert.equal(sent?.ts, "3.3");
+    assert.equal(bodies.length, 2);
+    assert.deepEqual(bodies[1], { channel: "C1", thread_ts: "1.1", text: fallback });
+    const warned = warn.mock.calls.filter(
+      (call) => call[1] === "Slack refused the table blocks; posting the message as text",
+    );
+    assert.equal(warned.length, 1);
+    assert.equal(JSON.stringify(warned).includes("Service"), false);
+    warn.mockRestore();
+  });
+
+  it("does not retry when the text-only post fails too, or the error is not about blocks", async () => {
+    vi.spyOn(logger, "warn").mockImplementation(() => {});
+    const twice = recordingClient([
+      { ok: false, error: "invalid_blocks" },
+      { ok: false, error: "msg_too_long" },
+    ]);
+    const refused = await twice.client.sendMessage({ ...target, content: report });
+    assert.deepEqual(
+      [refused?.ok, refused?.error, twice.bodies.length],
+      [false, "msg_too_long", 2],
+    );
+
+    const missing = recordingClient([{ ok: false, error: "channel_not_found" }]);
+    const failed = await missing.client.sendMessage({ ...target, content: report });
+    assert.deepEqual([failed?.error, missing.bodies.length], ["channel_not_found", 1]);
+    vi.restoreAllMocks();
+  });
+
+  it("posts a message without tables as text only", async () => {
+    const { client, bodies } = recordingClient([]);
+
+    await client.sendMessage({ ...target, content: "**Done** | no table here" });
+
+    assert.deepEqual(bodies, [{ channel: "C1", thread_ts: "1.1", text: "*Done* | no table here" }]);
+  });
+
+  it("keeps the caller's blocks and does not read tables out of their text", async () => {
+    const { client, bodies } = recordingClient([]);
+    const buttons = [{ type: "actions", elements: [] }];
+
+    await client.sendMessage({ ...target, content: report, blocks: buttons });
+
+    assert.deepEqual(bodies[0]?.["blocks"], buttons);
+  });
+});
+
+function recordingClient(answers: readonly Record<string, unknown>[]) {
+  const bodies: Record<string, unknown>[] = [];
+  const client = createSlackBotClient({
+    tokenForWorkspace: () => Promise.resolve("xoxb-secret"),
+    fetch: async (_input, init) => {
+      bodies.push(jsonBody(init?.body));
+      return Response.json(answers[bodies.length - 1] ?? { ok: true });
+    },
+  });
+  return { client, bodies };
+}
+
+function jsonBody(body: BodyInit | null | undefined): Record<string, unknown> {
+  const parsed: unknown = JSON.parse(requestBody(body) ?? "{}");
+  assert.ok(typeof parsed === "object" && parsed !== null && !Array.isArray(parsed));
+  return Object.fromEntries(Object.entries(parsed));
+}
+
 function requestUrl(input: RequestInfo | URL): string {
   if (typeof input === "string") return input;
   return input instanceof URL ? input.toString() : input.url;

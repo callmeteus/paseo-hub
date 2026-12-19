@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "vitest";
-import type { SlackBotClient } from "./client.js";
+import { type SlackBotClient, createSlackBotClient } from "./client.js";
 import { SlackOutboundTextError } from "./outbound.js";
 import { createSlackReplyExecutor } from "./reply.js";
 
@@ -51,6 +51,57 @@ describe("Slack reply output", () => {
         channelId: "C1",
         threadTs: "1700000000.000001",
         content: "Feito, o deploy subiu.",
+      },
+    ]);
+  });
+
+  it("posts a reply with a table through the Slack client as table blocks", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const client = createSlackBotClient({
+      tokenForWorkspace: () => Promise.resolve("xoxb-secret"),
+      fetch: async (_input, init) => {
+        const body: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+        assert.ok(typeof body === "object" && body !== null);
+        bodies.push(Object.fromEntries(Object.entries(body)));
+        return Response.json({ ok: true, ts: "1700000001.000001" });
+      },
+    });
+    const execute = createSlackReplyExecutor({ client });
+
+    await execute({
+      agentExecutionId: "execution-tables",
+      toolType: "slack.reply",
+      args: {
+        content: "Daily numbers:\n\n| Owner | Total |\n|---|---|\n| <@U123ABC> | R$ 1,65 mi |",
+      },
+      outputContext: slackContext(),
+    });
+
+    assert.equal(bodies.length, 1);
+    assert.equal(
+      bodies[0]?.["text"],
+      "Daily numbers:\n\n```\nOwner      |      Total\n-----------+-----------\n<@U123ABC> | R$ 1,65 mi\n```",
+    );
+    assert.deepEqual(bodies[0]?.["blocks"], [
+      { type: "section", text: { type: "mrkdwn", text: "Daily numbers:" } },
+      {
+        type: "table",
+        column_settings: [{ is_wrapped: true }, { align: "right" }],
+        rows: [
+          [
+            { type: "raw_text", text: "Owner" },
+            { type: "raw_text", text: "Total" },
+          ],
+          [
+            {
+              type: "rich_text",
+              elements: [
+                { type: "rich_text_section", elements: [{ type: "user", user_id: "U123ABC" }] },
+              ],
+            },
+            { type: "raw_text", text: "R$ 1,65 mi" },
+          ],
+        ],
       },
     ]);
   });
