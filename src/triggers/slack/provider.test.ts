@@ -190,6 +190,42 @@ describe("Slack Phase 1 trigger provider", () => {
     );
   });
 
+  it("delivers a click, which arrives as a channel message, to a mention-only automation", async () => {
+    const database = createMemoryDatabase();
+    const base = inputConfiguration();
+    const trigger = base.triggers[0]!;
+    assert.equal(trigger.on, "slack.mention");
+    const { project, revision, store } = await createActiveProjectConfiguration(
+      database,
+      {
+        ...base,
+        triggers: [
+          {
+            ...trigger,
+            steps: [{ ...trigger.steps[0]!, slack_agent: { display: "plan", feedback: true } }],
+          },
+        ],
+      },
+      { organizationId: "org-1" },
+    );
+    const provider = createSlackTriggerProvider({
+      configurationStoreForProject: () => store,
+      botUserIdForWorkspace: () => Promise.resolve("UBOT"),
+      client: new RecordingSlackClient(),
+    });
+    const sentence = slackChoiceArrival({ label: "Confirmar", value: "confirmar" });
+    const result = await provider.match({
+      ...external(project.id, revision.id, { content: sentence, planDecision: "confirmar" }),
+      // What the interactivity intake actually stores for a click.
+      source: "slack.message",
+    });
+
+    assert.notEqual(result, "no_trigger_for_source");
+    const match = typeof result === "string" ? undefined : result[0];
+    if (!isAcceptedTriggerProviderMatch(match)) throw new Error("expected accepted match");
+    assert.equal(match.invocation.prompt, sentence);
+  });
+
   it("parses typed inputs after a matched command marker", async () => {
     const database = createMemoryDatabase();
     const { project, revision, store } = await createActiveProjectConfiguration(

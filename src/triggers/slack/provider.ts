@@ -225,6 +225,22 @@ export interface SlackOutputContext {
   slackAgent?: SlackAgentBlock;
 }
 
+/**
+ * Whether a project has an automation that could take this event.
+ *
+ * A button click is stored as a channel message, but a mention-only automation owns the clicks
+ * on its own cards (matchSlackTriggers hands them to it). Checking only the message source here
+ * dropped every click before that rule could run.
+ */
+function hasTriggerForSource(
+  triggers: readonly { on: string }[],
+  source: string,
+  event: { planDecision?: string | undefined },
+): boolean {
+  const sources = event.planDecision === undefined ? [source] : ["slack.message", "slack.mention"];
+  return triggers.some((candidate) => sources.includes(candidate.on));
+}
+
 export function createSlackTriggerProvider(options: {
   configurationStoreForProject: (projectId: string) => ProjectConfigurationStore;
   botUserIdForWorkspace(organizationId: string, teamId: string): Promise<string | undefined>;
@@ -747,7 +763,7 @@ export function createSlackTriggerProvider(options: {
         .configurationStoreForProject(trigger.projectId)
         .getRevision(trigger.configurationRevisionId);
       if (stored === undefined) return "configuration_unavailable";
-      if (!stored.configuration.triggers.some((candidate) => candidate.on === trigger.source))
+      if (!hasTriggerForSource(stored.configuration.triggers, trigger.source, rawEvent))
         return "no_trigger_for_source";
       const event = needsSlackUsername(stored.configuration.triggers, rawEvent.author.id)
         ? await enrichSlackAuthor(rawEvent, trigger.organizationId, options.client)
