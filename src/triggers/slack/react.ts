@@ -41,6 +41,8 @@ export const DONE_REACTION_NAMES: ReadonlySet<string> = new Set([
 export const EYES_CLOSING_REACTION_NAMES: ReadonlySet<string> = new Set([
   ...DONE_REACTION_NAMES,
   "warning",
+  // A repeat of something already reviewed: the review is the earlier message.
+  "arrows_counterclockwise",
 ]);
 
 const SlackReactOutputContextSchema = z.object({
@@ -58,7 +60,7 @@ const SlackReactOutputContextSchema = z.object({
 export const reactOutputTool: OutputToolDefinition = {
   name: "react",
   description:
-    "Adds one emoji reaction to a Slack message in this thread. Pass the emoji name without colons, such as eyes. Omit ts to react to the message that started this run. Pass ts only for that message or for the thread root. Adding white_check_mark, heavy_check_mark, check, or warning also removes eyes from that same message: a check when it is fine, warning when the review is over and it needs attention. Hub does not add a reaction unless this tool is called.",
+    "Adds one emoji reaction to a Slack message in this thread. Pass the emoji name without colons, such as eyes. Omit ts to react to the message that started this run. Pass ts only for that message or for the thread root. Adding white_check_mark, heavy_check_mark, check, warning, or arrows_counterclockwise also removes eyes from that same message: a check when it is fine, warning when the review is over and it needs attention, arrows_counterclockwise when it repeats something already reviewed. Hub does not add a reaction unless this tool is called.",
   inputSchema: {
     type: "object",
     properties: {

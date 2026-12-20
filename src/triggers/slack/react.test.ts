@@ -73,6 +73,23 @@ describe("Slack react output", () => {
     );
   });
 
+  it("removes eyes when the agent marks a repeated alert it already reviewed", async () => {
+    const client = new RecordingSlackClient();
+    const execute = createSlackReactExecutor({ client });
+
+    await execute({
+      agentExecutionId: "execution-1",
+      toolType: "slack.react",
+      args: { name: "arrows_counterclockwise" },
+      outputContext: slackContext(),
+    });
+
+    assert.deepEqual(
+      client.removed.map((reaction) => reaction.name),
+      ["eyes"],
+    );
+  });
+
   it("treats check as finished and ignores eyes that were never added", async () => {
     const client = new RecordingSlackClient();
     client.missingEyes = true;
