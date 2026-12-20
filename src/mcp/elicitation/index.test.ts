@@ -283,8 +283,39 @@ describe("elicitation cards", () => {
         line: "A chamada deste pedido terminou; nada foi executado",
       }),
     );
+    const late = await settleElicitationClick({
+      requestId: "req-1",
+      decision: "allow",
+      actor: { id: "U1" },
+    });
+    expect(late?.line).toBe("");
+    expect(late?.notice).toBe(
+      "Este pedido não está mais aberto: a chamada terminou ou expirou, e nada foi feito. Peça de novo na thread.",
+    );
+  });
+
+  it("tells a late click that the request was already answered", async () => {
+    const poster = posterStub();
+    bindElicitationCards("slack", poster);
+    connectElicitationCards({ findAgentExecutionByDaemonAgent: async () => execution() });
+
+    const answer = handleElicitationRequest(request({ message: "Liberar R$ 51,12?" }));
+    await vi.waitFor(() => expect(poster.post).toHaveBeenCalled());
+    await settleElicitationClick({ requestId: "req-1", decision: "allow", actor: { id: "U1" } });
+    await expect(answer).resolves.toEqual({ action: "accept", content: {} });
+
+    const second = await settleElicitationClick({
+      requestId: "req-1",
+      decision: "decline",
+      actor: { id: "U1" },
+    });
+    expect(second?.line).toBe("");
+    expect(second?.notice).toBe("Este pedido já foi respondido.");
+  });
+
+  it("still knows nothing about a request it never saw", async () => {
     expect(
-      await settleElicitationClick({ requestId: "req-1", decision: "allow", actor: { id: "U1" } }),
+      await settleElicitationClick({ requestId: "never", decision: "allow", actor: { id: "U1" } }),
     ).toBeUndefined();
   });
 

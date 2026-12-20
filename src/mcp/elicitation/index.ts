@@ -145,6 +145,37 @@ const pending = new Map<string, PendingElicitation>();
  * how a person ends up releasing something twice.
  */
 const pendingByKey = new Map<string, PendingElicitation>();
+
+/**
+ * Requests that ended a little while ago, so a late click is told why nothing happens
+ * instead of the button spinning back. Kept in memory and capped; a restart forgets it.
+ */
+interface ClosedElicitation extends Pick<ElicitationCardView, "text" | "title" | "body"> {
+  target: ElicitationTarget;
+  messageTs: string;
+  locale: Locale | undefined;
+  reason: "answered" | "closed";
+}
+const recentlyClosed = new Map<string, ClosedElicitation>();
+const MAX_RECENTLY_CLOSED = 500;
+
+function rememberClosed(entry: PendingElicitation, reason: ClosedElicitation["reason"]): void {
+  recentlyClosed.delete(entry.requestId);
+  recentlyClosed.set(entry.requestId, {
+    target: entry.target,
+    messageTs: entry.messageTs,
+    text: entry.text,
+    title: entry.title,
+    body: entry.body,
+    locale: localeOf(entry.target),
+    reason,
+  });
+  while (recentlyClosed.size > MAX_RECENTLY_CLOSED) {
+    const oldest = recentlyClosed.keys().next().value;
+    if (oldest === undefined) break;
+    recentlyClosed.delete(oldest);
+  }
+}
 let database: Pick<Database, "findAgentExecutionByDaemonAgent"> | undefined;
 
 /** The provider modules call this once, at registration time. */
@@ -167,6 +198,7 @@ export function resetElicitationCardsForTests(): void {
   for (const entry of pending.values()) clearTimeout(entry.timer);
   pending.clear();
   pendingByKey.clear();
+  recentlyClosed.clear();
   posters.clear();
   database = undefined;
 }
@@ -462,6 +494,7 @@ export async function handleElicitationRequest(
     pendingByKey.delete(key);
     entry.settled = true;
     entry.settle({ action: "decline" });
+    rememberClosed(entry, "closed");
     void poster
       .update({
         target,
@@ -471,7 +504,7 @@ export async function handleElicitationRequest(
         body: entry.body,
         line: message(locale, "elicitation.expired"),
       })
-      .catch(() => undefined);
+      .catch((error: unknown) => logCardUpdateFailure(error, entry, "expired"));
     logElicitation("expired", input, execution, []);
   }, timeoutSeconds * 1000);
   // A timer that keeps the process alive while waiting for a person is wrong.
@@ -534,6 +567,7 @@ export function abandonElicitation(requestId: string, reason?: string): void {
   clearTimeout(entry.timer);
   entry.settled = true;
   entry.settle({ action: "cancel" });
+  rememberClosed(entry, "closed");
   void entry.poster
     .update({
       target: entry.target,
@@ -543,7 +577,7 @@ export function abandonElicitation(requestId: string, reason?: string): void {
       body: entry.body,
       line: message(localeOf(entry.target), "elicitation.abandoned"),
     })
-    .catch(() => undefined);
+    .catch((error: unknown) => logCardUpdateFailure(error, entry, "abandoned"));
   logger.info(
     {
       operation: "mcp.elicitation.abandoned",
@@ -554,6 +588,54 @@ export function abandonElicitation(requestId: string, reason?: string): void {
       at: new Date().toISOString(),
     },
     "MCP elicitation answered",
+  );
+}
+
+/**
+ * A click on a request that already ended: tell the person why, leave the card alone.
+ *
+ * @returns A notice for a request that ended a little while ago, or undefined for one never seen
+ */
+function closedClick(input: ElicitationClickInput): ElicitationClickOutcome | undefined {
+  const closed = recentlyClosed.get(input.requestId);
+  logger.info(
+    {
+      operation: "mcp.elicitation.late_click",
+      requestId: input.requestId,
+      actor: input.actor.id,
+      known: closed !== undefined,
+    },
+    "MCP elicitation clicked after it ended",
+  );
+  if (closed === undefined) return undefined;
+  const locale = closed.locale ?? input.locale;
+  return {
+    target: closed.target,
+    messageTs: closed.messageTs,
+    text: closed.text,
+    title: closed.title,
+    body: closed.body,
+    line: "",
+    notice: message(
+      locale,
+      closed.reason === "answered" ? "elicitation.alreadyAnswered" : "elicitation.closed",
+    ),
+  };
+}
+
+function logCardUpdateFailure(
+  error: unknown,
+  entry: PendingElicitation,
+  outcome: "expired" | "abandoned",
+): void {
+  logger.warn(
+    {
+      operation: "mcp.elicitation.card_update",
+      outcome,
+      executionId: entry.executionId,
+      error: error instanceof Error ? error.message : String(error),
+    },
+    "MCP elicitation card could not be updated",
   );
 }
 
@@ -571,7 +653,8 @@ export async function settleElicitationClick(
   input: ElicitationClickInput,
 ): Promise<ElicitationClickOutcome | undefined> {
   const entry = pending.get(input.requestId);
-  if (entry === undefined || entry.settled || entry.resolving) return undefined;
+  if (entry === undefined) return closedClick(input);
+  if (entry.settled || entry.resolving) return undefined;
   const locale = localeOf(entry.target) ?? input.locale;
   let allowed = mayAnswer(entry.approvers, input.actor);
   if (!allowed) {
@@ -585,6 +668,17 @@ export async function settleElicitationClick(
   const current = pending.get(input.requestId);
   if (current === undefined || current.settled) return undefined;
   if (!allowed) {
+    logger.info(
+      {
+        operation: "mcp.elicitation.refused",
+        executionId: current.executionId,
+        server: current.server,
+        tool: current.tool,
+        actor: input.actor.id,
+        approvers: current.approvers.entries,
+      },
+      "MCP elicitation click refused",
+    );
     return {
       target: current.target,
       messageTs: current.messageTs,
@@ -601,6 +695,7 @@ export async function settleElicitationClick(
   pendingByKey.delete(entry.key);
   clearTimeout(entry.timer);
   entry.settled = true;
+  rememberClosed(entry, "answered");
   const allow = input.decision === "allow";
   entry.settle(allow ? { action: "accept", content: {} } : { action: "decline" });
   logger.info(

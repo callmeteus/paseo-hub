@@ -13,6 +13,7 @@
 
 ### Fixed
 
+- A click on a confirmation card that already ended (the call was cancelled, it expired, or someone already answered) now tells the person why in a private notice instead of letting the button spin back with no feedback. Refused clicks, late clicks, and card updates or notices that fail are logged instead of being swallowed.
 - A manual run of a trigger whose prompt authors `${{ paseo.context }}` launches with the manual event (actor, trigger, input, delivery id) as context. It failed before launch with `trigger_context_materializer_unavailable`. When a trigger source still cannot supply context, the run fails as before and the Hub now logs `workflow.context.materialize failed` with the run, step and provider, instead of failing silently.
 - A trigger whose output sets `args_limit` or `contract` can be saved. Saving failed with "active configuration contains an invalid compiled workflow contract", because the compiled configuration did not accept those fields.
 

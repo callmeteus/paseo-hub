@@ -263,7 +263,18 @@ export function createSlackRegistration(
           target: settled.target,
           userId: input.actor.id,
           text: settled.notice,
-        }).catch(() => undefined);
+        }).catch((error: unknown) => {
+          // Without this notice the button just spins back, which reads as a broken card.
+          reportFailure(
+            error,
+            {
+              operation: "slack.elicitation.notice",
+              component: "triggers",
+              provider: "slack",
+            },
+            { scrubValues: [] },
+          );
+        });
       }
     },
     recordFeedback: async (input) => {

@@ -75,6 +75,8 @@ export interface MessageCatalog {
   "elicitation.refused": (params: MessageParams) => string;
   /** Line replacing the buttons when the deadline passed. */
   "elicitation.expired": (params: MessageParams) => string;
+  "elicitation.closed": (params: MessageParams) => string;
+  "elicitation.alreadyAnswered": (params: MessageParams) => string;
   /** Line replacing the buttons when the daemon dropped the call behind the card. */
   "elicitation.abandoned": (params: MessageParams) => string;
   /** Answer to a click from someone the trigger did not allow. */
@@ -208,6 +210,9 @@ export const en: MessageCatalog = {
   "elicitation.allowed": (params) => `${text(params, "user")} released it`,
   "elicitation.refused": (params) => `${text(params, "user")} refused it`,
   "elicitation.expired": () => "Expired without an answer",
+  "elicitation.closed": () =>
+    "This request is no longer open: the call behind it ended or expired, and nothing was done. Ask again in the thread.",
+  "elicitation.alreadyAnswered": () => "This request was already answered.",
   "elicitation.abandoned": () => "The call behind this request ended; nothing was done",
   "elicitation.notApprover": (params) =>
     `Only ${text(params, "approvers")} can answer this request.`,
@@ -335,6 +340,9 @@ export const ptBR: MessageCatalog = {
   "elicitation.allowed": (params) => `${text(params, "user")} liberou`,
   "elicitation.refused": (params) => `${text(params, "user")} recusou`,
   "elicitation.expired": () => "Expirou sem resposta",
+  "elicitation.closed": () =>
+    "Este pedido não está mais aberto: a chamada terminou ou expirou, e nada foi feito. Peça de novo na thread.",
+  "elicitation.alreadyAnswered": () => "Este pedido já foi respondido.",
   "elicitation.abandoned": () => "A chamada deste pedido terminou; nada foi executado",
   "elicitation.notApprover": (params) =>
     `Só ${text(params, "approvers")} pode responder este pedido.`,
@@ -452,6 +460,8 @@ export const MESSAGE_KEYS: readonly MessageKey[] = [
   "elicitation.allowed",
   "elicitation.refused",
   "elicitation.expired",
+  "elicitation.closed",
+  "elicitation.alreadyAnswered",
   "elicitation.abandoned",
   "elicitation.notApprover",
   "elicitation.requiredFields",
