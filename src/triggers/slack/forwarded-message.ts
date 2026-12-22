@@ -691,6 +691,12 @@ function readRichText(node: unknown): string {
     return "";
   }
 
+  const blockKit = readBlockKitText(node, type);
+
+  if (blockKit !== undefined) {
+    return blockKit;
+  }
+
   if (type === "emoji") {
     const name = readString(node, "name");
     return name === undefined ? "" : `:${name}:`;
@@ -724,6 +730,39 @@ function readRichText(node: unknown): string {
   }
 
   return parts.join(separator);
+}
+
+/**
+ * Reads the Block Kit an app posts. Section, header and context carry `mrkdwn` or
+ * `plain_text` objects, not rich text; the E7 alert card, and its "Ack dado por"
+ * line, is made of them. Buttons and images are not text the person reads.
+ *
+ * @param node - A Block Kit block or text object
+ * @param type - The node `type`
+ * @returns The visible text, or undefined when the node is rich text
+ */
+function readBlockKitText(node: Record<string, unknown>, type: unknown): string | undefined {
+  if (type === "mrkdwn" || type === "plain_text") {
+    return readString(node, "text") ?? "";
+  }
+
+  if (type === "actions" || type === "image" || type === "divider") {
+    return "";
+  }
+
+  const fields = node["fields"];
+
+  if (!isRecord(node["text"]) && !Array.isArray(fields)) {
+    return undefined;
+  }
+
+  const parts = [readRichText(node["text"])];
+
+  if (Array.isArray(fields)) {
+    for (const field of fields) parts.push(readRichText(field));
+  }
+
+  return parts.filter((part) => part.length > 0).join("\n");
 }
 
 /**

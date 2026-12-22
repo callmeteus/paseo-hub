@@ -50,6 +50,49 @@ const cardEdit = {
   },
 };
 
+// The E7 Agent edits its alert card when someone clicks "Dar Ack": empty text,
+// the whole card in attachment blocks.
+const ackedAlertCardEdit = {
+  type: "event_callback",
+  team_id: teamId,
+  api_app_id: "A1",
+  event_id: "Ev-ack",
+  event_time: 1_795_612_300,
+  event: {
+    type: "message",
+    subtype: "message_changed",
+    channel: "C1",
+    channel_type: "channel",
+    ts: "1795612300.000001",
+    event_ts: "1795612300.000002",
+    message: {
+      type: "message",
+      user: "U2",
+      bot_id: "B2",
+      text: "",
+      ts: cardTs,
+      attachments: [
+        {
+          color: "#d9534f",
+          blocks: [
+            {
+              type: "section",
+              text: {
+                type: "mrkdwn",
+                text: ":warning: *ALERTA - [LM/PDM] RAM da EC2 acima de 80%*",
+              },
+            },
+            {
+              type: "context",
+              elements: [{ type: "mrkdwn", text: "✅ *Ack dado por Gio* em 21/12 09:12" }],
+            },
+          ],
+        },
+      ],
+    },
+  },
+};
+
 interface Accepted {
   source: string;
   payload: Record<string, unknown>;
@@ -83,5 +126,14 @@ describe("Slack thread signals", () => {
     assert.equal(accepted[0]?.source, "slack.thread_signal");
     assert.equal(accepted[0]?.payload["threadTs"], cardTs);
     assert.match(String(accepted[0]?.payload["text"]), /another answer/u);
+  });
+
+  it("reads the card in the attachment when an app edits it, so a filter sees the ack", async () => {
+    const accepted = await capture(ackedAlertCardEdit);
+    assert.equal(accepted.length, 1);
+    assert.equal(accepted[0]?.source, "slack.thread_signal");
+    assert.equal(accepted[0]?.payload["threadTs"], cardTs);
+    assert.match(String(accepted[0]?.payload["text"]), /Ack dado por Gio/u);
+    assert.match(String(accepted[0]?.payload["text"]), /RAM da EC2 acima de 80%/u);
   });
 });

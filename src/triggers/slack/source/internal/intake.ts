@@ -12,6 +12,7 @@ import {
   SlackEventCallbackSchema,
   SLACK_THREAD_SIGNAL_SOURCE,
 } from "../../events.js";
+import { readSlackMessageText } from "../../forwarded-message.js";
 import {
   normalizeSlackReactionEvent,
   SLACK_REACTION_SOURCE,
@@ -70,12 +71,15 @@ function readThreadSignal(event: unknown): ThreadSignal | undefined {
   const inner = parsedInner.success ? parsedInner.data : {};
   const botId = record["bot_id"] ?? inner["bot_id"];
   const subtype = record["subtype"];
+  // An app card keeps its body, and the "Ack dado por" line, in attachment blocks
+  // with an empty `text`. A filter on the signal has to see what a person sees.
+  const source = parsedInner.success ? inner : record;
   const candidate = {
     type: "message",
     channelId: record["channel"],
     messageTs: record["ts"],
     threadTs: record["thread_ts"] ?? inner["thread_ts"] ?? inner["ts"] ?? record["ts"],
-    text: inner["text"] ?? record["text"],
+    text: readSlackMessageText(source),
     authorId: record["user"] ?? inner["user"] ?? botId ?? "unknown",
     channelType: record["channel_type"],
     botId,
