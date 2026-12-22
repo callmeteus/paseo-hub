@@ -435,6 +435,15 @@ class MemoryDatabase implements Database {
       )[0];
   }
 
+  async listRunningTriggerRunsByConversation(projectId: string, key: string) {
+    return [...this.triggerRuns.values()]
+      .filter(
+        (run) =>
+          run.projectId === projectId && run.conversation?.key === key && run.status === "running",
+      )
+      .sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime());
+  }
+
   async findWorkflowStepRunById(id: string) {
     return this.workflowStepRuns.get(id);
   }

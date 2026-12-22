@@ -637,6 +637,17 @@ class PgDatabase implements Database {
     return rows.rows[0] === undefined ? undefined : toTriggerRunRecord(rows.rows[0]);
   }
 
+  async listRunningTriggerRunsByConversation(projectId: string, key: string) {
+    const rows = await query<TriggerRunRow>(
+      this.pool,
+      `select * from trigger_runs
+       where project_id = $1 and conversation->>'key' = $2 and status = 'running'
+       order by created_at desc, id desc`,
+      [projectId, key],
+    );
+    return rows.rows.map(toTriggerRunRecord);
+  }
+
   async findWorkflowStepRunById(id: string) {
     const rows = await query<WorkflowStepRunRow>(
       this.pool,

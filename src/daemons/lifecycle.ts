@@ -231,6 +231,10 @@ export class DaemonDispatchLifecycle {
    * the provider gave every event in that conversation. Nothing is posted by the
    * Hub: a stopped turn ends quietly, as `stopped_by_user` does.
    *
+   * A run with `continuation: new` has no session under that key, so the running
+   * trigger runs of the conversation are searched too. Without that, an alert run
+   * kept working after someone took the alert.
+   *
    * @param projectId - Project that owns the conversation
    * @param conversationKey - Continuation key shared by the conversation's runs
    * @returns The execution ids that were actually stopped
@@ -239,15 +243,29 @@ export class DaemonDispatchLifecycle {
     projectId: string,
     conversationKey: string,
   ): Promise<string[]> {
-    const session = await this.options.database.findAgentSessionByKey(projectId, conversationKey);
-    if (session === undefined) return [];
-    const executions = await this.options.database.listAgentSessionExecutions(session.id);
-    const active = executions
-      .filter((execution) => !isTerminalExecutionStatus(execution.status))
-      .map((execution) => execution.id);
-    if (active.length === 0) return [];
-    await this.interruptAgentExecutions(active);
-    return active;
+    const { database } = this.options;
+    const active = new Set<string>();
+    const session = await database.findAgentSessionByKey(projectId, conversationKey);
+    if (session !== undefined) {
+      for (const execution of await database.listAgentSessionExecutions(session.id)) {
+        if (!isTerminalExecutionStatus(execution.status)) active.add(execution.id);
+      }
+    }
+    for (const run of await database.listRunningTriggerRunsByConversation(
+      projectId,
+      conversationKey,
+    )) {
+      for (const step of await database.listWorkflowStepRunsForTriggerRun(run.id)) {
+        const execution = await database.findAgentExecutionByWorkflowStepRunId(step.id);
+        if (execution !== undefined && !isTerminalExecutionStatus(execution.status)) {
+          active.add(execution.id);
+        }
+      }
+    }
+    if (active.size === 0) return [];
+    const ids = [...active];
+    await this.interruptAgentExecutions(ids);
+    return ids;
   }
 
   async stop(): Promise<void> {

@@ -534,6 +534,76 @@ describe("durable Hub action acknowledgement state", () => {
     assert.deepEqual(reasons, ["stopped_by_user"]);
     await lifecycle.stop();
   });
+
+  it("stops a run that has no session key when its conversation is interrupted", async () => {
+    // An alert run uses `continuation: new`, so no session carries the thread key.
+    // Someone taking the alert in that thread still has to stop it.
+    const database = createMemoryDatabase();
+    const inThreadKey = '["slack","team","channel","333"]';
+    const provider: TriggerProvider = {
+      name: "slack",
+      eventNames: ["slack.message"],
+      match: () => Promise.resolve([]),
+    };
+    const startRun = async (executionId: string, key: string) => {
+      const run = (
+        await database.createAcceptedTriggerRun({
+          organizationId: "org-stop",
+          projectId: "project-stop",
+          configurationRevisionId: "revision-stop",
+          providerEventReceiptId: `receipt-${executionId}`,
+          configuredTriggerName: "diagnostico",
+          conversation: { key, label: "Slack thread" },
+          prompt: "alerta",
+          inputs: {},
+          triggerContext: { provider: "slack" },
+          outputContext: { provider: "slack" },
+          deadlineAt: new Date("2099-01-01T00:00:00.000Z"),
+          stepIds: ["step"],
+        })
+      ).run;
+      const step = (await database.listWorkflowStepRunsForTriggerRun(run.id))[0]!;
+      await database.insertAgentExecution({
+        id: executionId,
+        organizationId: run.organizationId,
+        projectId: run.projectId,
+        machineId: null,
+        daemonId: DAEMON_ID,
+        triggerContext: run.triggerContext,
+        outputContext: run.outputContext,
+        configurationRevisionId: run.configurationRevisionId,
+        workflowStepRunId: step.id,
+      });
+      await database.linkWorkflowStepRunExecution(step.id, executionId);
+      await database.attachAgentToExecution(executionId, DAEMON_ID, AGENT_ID);
+    };
+    const inThread = "00000000-0000-4000-8000-0000000000f5";
+    const otherThread = "00000000-0000-4000-8000-0000000000f6";
+    await startRun(inThread, inThreadKey);
+    await startRun(otherThread, '["slack","team","channel","444"]');
+    const connection = new AcknowledgementConnection();
+    const lifecycle = createDaemonDispatchLifecycle({
+      database,
+      publicBaseUrl: "http://hub.test",
+      completionTokenSecret: "test-secret",
+      providers: [provider],
+      connectionForDaemon: (daemonId) => (daemonId === DAEMON_ID ? connection : undefined),
+    });
+
+    const stopped = await lifecycle.interruptActiveConversationExecutions(
+      "project-stop",
+      inThreadKey,
+    );
+
+    assert.deepEqual(stopped, [inThread]);
+    assert.equal((await database.findAgentExecutionById(inThread))?.status, "failed");
+    assert.notEqual((await database.findAgentExecutionById(otherThread))?.status, "failed");
+    assert.deepEqual((await database.findAgentExecutionById(inThread))?.result, {
+      status: "failed",
+      reason: "stopped_by_user",
+    });
+    await lifecycle.stop();
+  });
 });
 
 function silentRetryIntent(): LaunchMachineIntent {

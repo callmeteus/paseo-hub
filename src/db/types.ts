@@ -1395,6 +1395,11 @@ export interface Database {
     projectId: string,
     key: string,
   ): Promise<TriggerRunRecord | undefined>;
+  /**
+   * Runs of this conversation that have not finished. A run with `continuation: new`
+   * has no session key, so stopping a conversation reaches its execution through here.
+   */
+  listRunningTriggerRunsByConversation(projectId: string, key: string): Promise<TriggerRunRecord[]>;
   listProjectActivityRuns(
     projectId: string,
     limit: number,
