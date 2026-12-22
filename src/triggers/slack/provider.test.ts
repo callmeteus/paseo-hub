@@ -1581,6 +1581,13 @@ describe("Slack Phase 1 trigger provider", () => {
       await provider.match(signal("ALERTA\nAinda está ativo")),
       "trigger_filters_rejected",
     );
+    // A new card shows the "Dar Ack" button; that is not an ack.
+    assert.equal(
+      await provider.match(
+        signal(":warning: *ALERTA - [RDS/buzzz] RDS perto do limite de IOPS*\nDar Ack\nSoneca"),
+      ),
+      "trigger_filters_rejected",
+    );
   });
 
   it("starts a workflow from a thread signal that names the card app", async () => {

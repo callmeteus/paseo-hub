@@ -93,6 +93,41 @@ const ackedAlertCardEdit = {
   },
 };
 
+// The E7 rewrites a card that is still firing every five minutes. Once it has the
+// ack, every rewrite keeps the line: only the clock changes.
+const ackedCardRefresh = {
+  ...ackedAlertCardEdit,
+  event_id: "Ev-refresh",
+  event: {
+    ...ackedAlertCardEdit.event,
+    ts: "1795612600.000001",
+    event_ts: "1795612600.000002",
+    message: {
+      ...ackedAlertCardEdit.event.message,
+      attachments: [
+        {
+          color: "#d9534f",
+          blocks: [
+            {
+              type: "section",
+              text: {
+                type: "mrkdwn",
+                text: ":warning: *ALERTA - [LM/PDM] RAM da EC2 acima de 80%*",
+              },
+            },
+            { type: "context", elements: [{ type: "mrkdwn", text: "atualizado às 09:20" }] },
+            {
+              type: "context",
+              elements: [{ type: "mrkdwn", text: "✅ *Ack dado por Gio* em 21/12 09:12" }],
+            },
+          ],
+        },
+      ],
+    },
+    previous_message: ackedAlertCardEdit.event.message,
+  },
+};
+
 interface Accepted {
   source: string;
   payload: Record<string, unknown>;
@@ -135,5 +170,11 @@ describe("Slack thread signals", () => {
     assert.equal(accepted[0]?.payload["threadTs"], cardTs);
     assert.match(String(accepted[0]?.payload["text"]), /Ack dado por Gio/u);
     assert.match(String(accepted[0]?.payload["text"]), /RAM da EC2 acima de 80%/u);
+  });
+
+  it("keeps only the lines an edit added, so a rewrite of an acked card is not a new ack", async () => {
+    const accepted = await capture(ackedCardRefresh);
+    assert.equal(accepted.length, 1);
+    assert.equal(accepted[0]?.payload["text"], "atualizado às 09:20");
   });
 });

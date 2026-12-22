@@ -75,13 +75,16 @@ function readThreadSignal(event: unknown, teamId?: string): ThreadSignal | undef
   // An app card keeps its body, and the "Ack dado por" line, in attachment blocks
   // with an empty `text`. A filter on the signal has to see what a person sees.
   const source = parsedInner.success ? inner : record;
+  const previous = UnknownRecordSchema.safeParse(record["previous_message"]);
   const candidate = {
     type: "message",
     ...(teamId === undefined ? {} : { teamId }),
     channelId: record["channel"],
     messageTs: record["ts"],
     threadTs: record["thread_ts"] ?? inner["thread_ts"] ?? inner["ts"] ?? record["ts"],
-    text: readSlackMessageText(source),
+    text: previous.success
+      ? addedLines(readSlackMessageText(previous.data), readSlackMessageText(source))
+      : readSlackMessageText(source),
     authorId: record["user"] ?? inner["user"] ?? botId ?? "unknown",
     channelType: record["channel_type"],
     botId,
@@ -90,6 +93,23 @@ function readThreadSignal(event: unknown, teamId?: string): ThreadSignal | undef
   };
   const parsed = ThreadSignalSchema.safeParse(candidate);
   return parsed.success ? parsed.data : undefined;
+}
+
+/**
+ * Lines an edit added. An app that rewrites its card on a timer keeps every line it
+ * already had, such as "Ack dado por", so a filter on the full text fired on every
+ * rewrite. The news in an edit is what it added.
+ *
+ * @param before - Text of the message before the edit
+ * @param after - Text of the message after the edit
+ * @returns The lines of `after` that `before` did not have, in order
+ */
+function addedLines(before: string, after: string): string {
+  const old = new Set(before.split("\n").map((line) => line.trim()));
+  return after
+    .split("\n")
+    .filter((line) => line.trim().length > 0 && !old.has(line.trim()))
+    .join("\n");
 }
 
 /**
