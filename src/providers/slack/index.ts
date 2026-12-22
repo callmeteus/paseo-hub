@@ -89,6 +89,7 @@ export const SLACK_READ_MESSAGES_OUTPUT_TYPE = "slack.read_messages";
 export const SLACK_OUTPUT_TYPES: readonly string[] = [
   "slack.reply",
   "slack.react",
+  SLACK_OUTCOME_REACTION_OUTPUT_TYPE,
   SLACK_READ_MESSAGES_OUTPUT_TYPE,
   SLACK_POST_OUTPUT_TYPE,
   ...SLACK_AGENT_OUTPUT_TYPES,
@@ -219,16 +220,18 @@ export function createSlackRegistration(
     },
     revealFailure: async (input) => {
       if (botHolder.current?.updateMessage === undefined) return;
-      await botHolder.current
-        .updateMessage({
-          organizationId: input.organizationId,
-          teamId: input.teamId,
-          channelId: input.channelId,
-          messageTs: input.messageTs,
-          text: input.text,
-          blocks: input.blocks,
-        })
-        .catch(() => undefined);
+      // A refused update leaves the card as it was, so the reason has to reach the log.
+      const updated = await botHolder.current.updateMessage({
+        organizationId: input.organizationId,
+        teamId: input.teamId,
+        channelId: input.channelId,
+        messageTs: input.messageTs,
+        text: input.text,
+        blocks: input.blocks,
+      });
+      if (!updated.ok) {
+        throw new Error(`Slack refused the failure card update: ${updated.error ?? "unknown"}`);
+      }
     },
     settleElicitation: async (input) => {
       const settled = await settleElicitationClick({

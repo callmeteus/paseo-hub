@@ -3,7 +3,11 @@ import {
   type OutputToolDefinition,
 } from "../../execution-capabilities/outputs.js";
 import type { ProviderOutputRegistration } from "../../providers/registration.js";
-import { reactOutputTool } from "../../triggers/slack/react.js";
+import {
+  outcomeReactionOutputTool,
+  reactOutputTool,
+  SLACK_OUTCOME_REACTION_OUTPUT_TYPE,
+} from "../../triggers/slack/react.js";
 import { readSlackMessagesTool } from "../../triggers/slack/read-messages.js";
 import { SLACK_POST_OUTPUT_TYPE, slackPostTool } from "../../triggers/slack/post.js";
 import { slackAgentTool } from "../../triggers/slack/agent-surface.js";
@@ -63,6 +67,7 @@ function declaredOutputs(
 function slackOutputTool(type: string): OutputToolDefinition {
   if (type === "slack.reply") return replyOutputTool;
   if (type === "slack.react") return reactOutputTool;
+  if (type === SLACK_OUTCOME_REACTION_OUTPUT_TYPE) return outcomeReactionOutputTool;
   if (type === "slack.read_messages") return readSlackMessagesTool;
   if (type === SLACK_POST_OUTPUT_TYPE) return slackPostTool;
   const agentType = SLACK_AGENT_OUTPUT_TYPES.find((candidate) => candidate === type);

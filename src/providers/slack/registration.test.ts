@@ -17,7 +17,7 @@ import {
   type SlackConnectionClient,
   type SlackInstallation,
 } from "./client.js";
-import { createSlackRegistration } from "./index.js";
+import { createSlackRegistration, SLACK_OUTPUT_TYPES } from "./index.js";
 
 function requestUrl(input: string | URL | Request): string {
   if (typeof input === "string") return input;
@@ -69,6 +69,11 @@ describe("Slack registration", () => {
         "slack.agent.title",
         "slack.agent.prompts",
       ],
+    );
+    // A hosted Slack app exposes only the declared list, so it has to name every output.
+    assert.deepEqual(
+      registration.outputs.map((output) => output.type),
+      SLACK_OUTPUT_TYPES,
     );
     assert.deepEqual(
       registration.requests.map((request) => request.name),
