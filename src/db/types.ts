@@ -1396,10 +1396,19 @@ export interface Database {
     key: string,
   ): Promise<TriggerRunRecord | undefined>;
   /**
-   * Runs of this conversation that have not finished. A run with `continuation: new`
-   * has no session key, so stopping a conversation reaches its execution through here.
+   * Runs of this conversation, in any project of the organization, that have not
+   * finished. A run with `continuation: new` has no session key, and every trigger
+   * runs in its own runtime project, so stopping a conversation reaches the run here.
    */
-  listRunningTriggerRunsByConversation(projectId: string, key: string): Promise<TriggerRunRecord[]>;
+  listRunningTriggerRunsByConversation(
+    organizationId: string,
+    key: string,
+  ): Promise<TriggerRunRecord[]>;
+  /** Sessions under this continuation key in any project of the organization. */
+  listAgentSessionsByKey(
+    organizationId: string,
+    key: string,
+  ): Promise<import("../agent-sessions/index.js").AgentSessionRecord[]>;
   listProjectActivityRuns(
     projectId: string,
     limit: number,

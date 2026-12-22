@@ -535,9 +535,9 @@ describe("durable Hub action acknowledgement state", () => {
     await lifecycle.stop();
   });
 
-  it("stops a run that has no session key when its conversation is interrupted", async () => {
-    // An alert run uses `continuation: new`, so no session carries the thread key.
-    // Someone taking the alert in that thread still has to stop it.
+  it("stops a run of another project in the organization that has no session key", async () => {
+    // The alert run uses `continuation: new` and runs in its own runtime project. The
+    // ack trigger that asks for the stop runs in another one.
     const database = createMemoryDatabase();
     const inThreadKey = '["slack","team","channel","333"]';
     const provider: TriggerProvider = {
@@ -545,11 +545,11 @@ describe("durable Hub action acknowledgement state", () => {
       eventNames: ["slack.message"],
       match: () => Promise.resolve([]),
     };
-    const startRun = async (executionId: string, key: string) => {
+    const startRun = async (executionId: string, key: string, organizationId = "org-stop") => {
       const run = (
         await database.createAcceptedTriggerRun({
-          organizationId: "org-stop",
-          projectId: "project-stop",
+          organizationId,
+          projectId: "project-diagnosis",
           configurationRevisionId: "revision-stop",
           providerEventReceiptId: `receipt-${executionId}`,
           configuredTriggerName: "diagnostico",
@@ -579,8 +579,10 @@ describe("durable Hub action acknowledgement state", () => {
     };
     const inThread = "00000000-0000-4000-8000-0000000000f5";
     const otherThread = "00000000-0000-4000-8000-0000000000f6";
+    const otherOrganization = "00000000-0000-4000-8000-0000000000f7";
     await startRun(inThread, inThreadKey);
     await startRun(otherThread, '["slack","team","channel","444"]');
+    await startRun(otherOrganization, inThreadKey, "org-other");
     const connection = new AcknowledgementConnection();
     const lifecycle = createDaemonDispatchLifecycle({
       database,
@@ -591,13 +593,15 @@ describe("durable Hub action acknowledgement state", () => {
     });
 
     const stopped = await lifecycle.interruptActiveConversationExecutions(
-      "project-stop",
+      "project-ack",
       inThreadKey,
+      "org-stop",
     );
 
     assert.deepEqual(stopped, [inThread]);
     assert.equal((await database.findAgentExecutionById(inThread))?.status, "failed");
     assert.notEqual((await database.findAgentExecutionById(otherThread))?.status, "failed");
+    assert.notEqual((await database.findAgentExecutionById(otherOrganization))?.status, "failed");
     assert.deepEqual((await database.findAgentExecutionById(inThread))?.result, {
       status: "failed",
       reason: "stopped_by_user",

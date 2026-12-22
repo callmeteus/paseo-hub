@@ -231,30 +231,39 @@ export class DaemonDispatchLifecycle {
    * the provider gave every event in that conversation. Nothing is posted by the
    * Hub: a stopped turn ends quietly, as `stopped_by_user` does.
    *
-   * A run with `continuation: new` has no session under that key, so the running
-   * trigger runs of the conversation are searched too. Without that, an alert run
-   * kept working after someone took the alert.
+   * Every organization trigger runs in its own runtime project, and a run with
+   * `continuation: new` has no session under the key. So the search covers every
+   * project of the organization and the running trigger runs of the conversation:
+   * the trigger that saw the ack is not the one whose agent is working.
    *
-   * @param projectId - Project that owns the conversation
+   * @param projectId - Project of the trigger that asked for the stop
    * @param conversationKey - Continuation key shared by the conversation's runs
+   * @param organizationId - Organization whose projects are searched; only `projectId` when omitted
    * @returns The execution ids that were actually stopped
    */
   async interruptActiveConversationExecutions(
     projectId: string,
     conversationKey: string,
+    organizationId?: string,
   ): Promise<string[]> {
     const { database } = this.options;
+    const sessions =
+      organizationId === undefined
+        ? [await database.findAgentSessionByKey(projectId, conversationKey)].filter(
+            (session) => session !== undefined,
+          )
+        : await database.listAgentSessionsByKey(organizationId, conversationKey);
     const active = new Set<string>();
-    const session = await database.findAgentSessionByKey(projectId, conversationKey);
-    if (session !== undefined) {
+    for (const session of sessions) {
       for (const execution of await database.listAgentSessionExecutions(session.id)) {
         if (!isTerminalExecutionStatus(execution.status)) active.add(execution.id);
       }
     }
-    for (const run of await database.listRunningTriggerRunsByConversation(
-      projectId,
-      conversationKey,
-    )) {
+    const runs =
+      organizationId === undefined
+        ? []
+        : await database.listRunningTriggerRunsByConversation(organizationId, conversationKey);
+    for (const run of runs) {
       for (const step of await database.listWorkflowStepRunsForTriggerRun(run.id)) {
         const execution = await database.findAgentExecutionByWorkflowStepRunId(step.id);
         if (execution !== undefined && !isTerminalExecutionStatus(execution.status)) {

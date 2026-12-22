@@ -435,11 +435,13 @@ class MemoryDatabase implements Database {
       )[0];
   }
 
-  async listRunningTriggerRunsByConversation(projectId: string, key: string) {
+  async listRunningTriggerRunsByConversation(organizationId: string, key: string) {
     return [...this.triggerRuns.values()]
       .filter(
         (run) =>
-          run.projectId === projectId && run.conversation?.key === key && run.status === "running",
+          run.organizationId === organizationId &&
+          run.conversation?.key === key &&
+          run.status === "running",
       )
       .sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime());
   }
@@ -2542,6 +2544,14 @@ class MemoryDatabase implements Database {
   async findAgentSession(id: string) {
     return structuredClone(this.agentSessions.get(id));
   }
+  async listAgentSessionsByKey(organizationId: string, key: string) {
+    return [...this.agentSessions.values()]
+      .filter(
+        (session) => session.organizationId === organizationId && session.continuationKey === key,
+      )
+      .map((session) => structuredClone(session));
+  }
+
   async findAgentSessionByKey(projectId: string, key: string) {
     return structuredClone(
       [...this.agentSessions.values()].find(

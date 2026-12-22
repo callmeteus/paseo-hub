@@ -2122,7 +2122,7 @@ run:
         );
       },
     } satisfies import("../triggers/index.js").TriggerProvider;
-    const seen: Array<{ projectId: string; conversationKey: string }> = [];
+    const seen: Array<{ organizationId: string; projectId: string; conversationKey: string }> = [];
     const { handler } = createDurableWorkflowHandler({
       database: fixture.database,
       entitlements: fixture.entitlements,
@@ -2138,7 +2138,13 @@ run:
 
     await handler(fixture.trigger("repo=hub work"));
 
-    assert.deepEqual(seen, [{ projectId: fixture.projectId, conversationKey: "slack-thread-1" }]);
+    assert.deepEqual(seen, [
+      {
+        organizationId: "org-1",
+        projectId: fixture.projectId,
+        conversationKey: "slack-thread-1",
+      },
+    ]);
   });
 
   it("opens a new run that continues a conversation whose run already finished", async () => {

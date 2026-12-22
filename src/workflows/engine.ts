@@ -133,6 +133,7 @@ export interface DurableWorkflowEngineOptions {
    * Returns the execution ids that were actually stopped.
    */
   interruptActiveConversationExecutions?: (input: {
+    organizationId: string;
     projectId: string;
     conversationKey: string;
   }) => Promise<readonly string[]>;
@@ -216,6 +217,7 @@ export class DurableWorkflowEngine {
       }
       for (const conversationKey of keys) {
         await this.options.interruptActiveConversationExecutions?.({
+          organizationId: trigger.organizationId,
           projectId: trigger.projectId,
           conversationKey,
         });
@@ -263,6 +265,7 @@ export class DurableWorkflowEngine {
           this.options.interruptActiveConversationExecutions !== undefined
         ) {
           const interrupted = await this.options.interruptActiveConversationExecutions({
+            organizationId: trigger.organizationId,
             projectId: trigger.projectId,
             conversationKey: acceptedMatch.conversation.key,
           });

@@ -637,13 +637,13 @@ class PgDatabase implements Database {
     return rows.rows[0] === undefined ? undefined : toTriggerRunRecord(rows.rows[0]);
   }
 
-  async listRunningTriggerRunsByConversation(projectId: string, key: string) {
+  async listRunningTriggerRunsByConversation(organizationId: string, key: string) {
     const rows = await query<TriggerRunRow>(
       this.pool,
       `select * from trigger_runs
-       where project_id = $1 and conversation->>'key' = $2 and status = 'running'
+       where organization_id = $1 and conversation->>'key' = $2 and status = 'running'
        order by created_at desc, id desc`,
-      [projectId, key],
+      [organizationId, key],
     );
     return rows.rows.map(toTriggerRunRecord);
   }
@@ -2999,6 +2999,16 @@ class PgDatabase implements Database {
        values ($1, $2, $3, $4, $5) on conflict (id) do update set data = excluded.data, continuation_key = excluded.continuation_key`,
       [session.id, session.organizationId, session.projectId, session.continuationKey, session],
     );
+  }
+
+  async listAgentSessionsByKey(organizationId: string, key: string) {
+    const result = await this.pool.query<{
+      data: import("../agent-sessions/index.js").AgentSessionRecord;
+    }>("select data from agent_sessions where organization_id = $1 and continuation_key = $2", [
+      organizationId,
+      key,
+    ]);
+    return result.rows.map((row) => row.data);
   }
 
   async findAgentSessionByKey(projectId: string, key: string) {

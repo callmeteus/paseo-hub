@@ -306,12 +306,14 @@ export function createHubApplication(options: HubRuntimeOptions): HubApplication
           onWorkflowRunTerminal: (run: TriggerRunRecord) =>
             daemonModule.lifecycle.notifyWorkflowRunTerminal(run),
           interruptActiveConversationExecutions: async (input: {
+            organizationId: string;
             projectId: string;
             conversationKey: string;
           }) =>
             daemonModule.lifecycle.interruptActiveConversationExecutions(
               input.projectId,
               input.conversationKey,
+              input.organizationId,
             ),
         }),
   };
