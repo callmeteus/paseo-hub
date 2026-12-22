@@ -41,6 +41,7 @@ const UnknownRecordSchema = z.record(z.string(), z.unknown());
 const ThreadSignalSchema = z
   .object({
     type: z.literal("message"),
+    teamId: z.string().min(1).optional(),
     channelId: z.string().min(1),
     messageTs: z.string().min(1),
     threadTs: z.string().min(1),
@@ -63,7 +64,7 @@ type ThreadSignal = z.infer<typeof ThreadSignalSchema>;
  * @param event - Inner event of an Events API callback
  * @returns The signal payload, or undefined when the event has no thread to point at
  */
-function readThreadSignal(event: unknown): ThreadSignal | undefined {
+function readThreadSignal(event: unknown, teamId?: string): ThreadSignal | undefined {
   const parsedEvent = UnknownRecordSchema.safeParse(event);
   if (!parsedEvent.success) return undefined;
   const record = parsedEvent.data;
@@ -76,6 +77,7 @@ function readThreadSignal(event: unknown): ThreadSignal | undefined {
   const source = parsedInner.success ? inner : record;
   const candidate = {
     type: "message",
+    ...(teamId === undefined ? {} : { teamId }),
     channelId: record["channel"],
     messageTs: record["ts"],
     threadTs: record["thread_ts"] ?? inner["thread_ts"] ?? inner["ts"] ?? record["ts"],
@@ -136,7 +138,9 @@ export async function intakeSlackEvent(
         { provider: "slack", operation: "slack.event.ignore", ...dropped },
         "Slack message ignored",
       );
-      const signal = readThreadSignal(callback.data.event);
+      // The routed event carries the project's route, whose resource can be empty,
+      // so the signal keeps its own workspace.
+      const signal = readThreadSignal(callback.data.event, callback.data.team_id);
       if (signal !== undefined) {
         const deliveryId = slackDeliveryId(signal.channelId, signal.messageTs);
         const acceptance = await options.accept({

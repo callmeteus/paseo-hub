@@ -98,6 +98,7 @@ export const SLACK_TRIGGER_EVENT_NAMES = [
 const SlackThreadSignalSchema = z
   .object({
     type: z.literal("message"),
+    teamId: z.string().min(1).optional(),
     channelId: z.string().min(1),
     channelType: z.enum(["channel", "group", "im", "mpim"]).optional(),
     threadTs: z.string().regex(/^\d+\.\d+$/u),
@@ -339,7 +340,9 @@ export function createSlackTriggerProvider(options: {
     signalEvent: ExternalTrigger,
   ): Promise<TriggerProviderResult<SlackTriggerContext, SlackOutputContext>> {
     const signal = SlackThreadSignalSchema.parse(signalEvent.payload);
-    const teamId = signalEvent.resourceId ?? "unknown";
+    // The routed event's resource is the project route's, often empty. Without the
+    // signal's own workspace the bot lookup failed as configuration_unavailable.
+    const teamId = signal.teamId ?? signalEvent.resourceId ?? "unknown";
     const botUserId = await options.botUserIdForWorkspace(signalEvent.organizationId, teamId);
     if (botUserId === undefined) return "configuration_unavailable";
     const stored = await options

@@ -1521,6 +1521,68 @@ describe("Slack Phase 1 trigger provider", () => {
     assert.equal(match.conversation?.key, '["slack","T1","C1","1795611989.216289"]');
   });
 
+  it("reads the workspace from the signal when the routed event has no resource", async () => {
+    const base = configuration();
+    const signalTrigger = {
+      ...base.triggers[0]!,
+      name: "ack",
+      on: "slack.thread_signal",
+      filters: {
+        workspace: "T1",
+        channels: ["C1"],
+        from_users: ["UCARD"],
+        include_bots: true,
+        interrupt_active_thread_execution: true,
+        text: ["Ack dado por"],
+      },
+    };
+    const database = createMemoryDatabase();
+    const { project, revision, store } = await createActiveProjectConfiguration(
+      database,
+      { ...base, triggers: [base.triggers[0]!, signalTrigger] },
+      { organizationId: "org-1" },
+    );
+    const provider = createSlackTriggerProvider({
+      configurationStoreForProject: () => store,
+      botUserIdForWorkspace: (_organizationId, teamId) =>
+        Promise.resolve(teamId === "T1" ? "UBOT" : undefined),
+      client: new RecordingSlackClient(),
+    });
+    const signal = (text: string) => ({
+      providerEventReceiptId: "11111111-1111-4111-8111-111111111121",
+      organizationId: "org-1",
+      projectId: project.id,
+      configurationRevisionId: revision.id,
+      resourceId: null,
+      source: "slack.thread_signal",
+      deliveryId: "slack-signal-ack",
+      receivedAt: new Date("2026-12-22T13:23:00Z"),
+      payload: {
+        type: "message",
+        teamId: "T1",
+        channelId: "C1",
+        channelType: "channel",
+        threadTs: "1795611989.216289",
+        messageTs: "1795612980.000001",
+        text,
+        authorId: "UCARD",
+        fromBot: true,
+      },
+    });
+
+    const acked = await provider.match(signal("ALERTA\n✅ Ack dado por Gio em 21/12 09:12"));
+    if (typeof acked === "string") throw new Error(`ack was dropped: ${acked}`);
+    const match = acked[0];
+    if (!isAcceptedTriggerProviderMatch(match)) throw new Error("ack must be accepted");
+    assert.equal(match.interruptOnly, true);
+    assert.equal(match.conversation?.key, '["slack","T1","C1","1795611989.216289"]');
+    // The card refresh every five minutes is an edit too, without the ack line.
+    assert.equal(
+      await provider.match(signal("ALERTA\nAinda está ativo")),
+      "trigger_filters_rejected",
+    );
+  });
+
   it("starts a workflow from a thread signal that names the card app", async () => {
     const database = createMemoryDatabase();
     const { project, revision, store } = await createActiveProjectConfiguration(
