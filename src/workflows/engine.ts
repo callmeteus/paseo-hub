@@ -184,7 +184,7 @@ export class DurableWorkflowEngine {
 
   async enqueue(trigger: DurableProviderEvent): Promise<TriggerDispatchOutcome> {
     if (this.options.database === null) throw new DatabaseUnavailableError();
-    const { matches, dropReason } = await collectProviderMatches(
+    const { matches, dropReason, providerAnswers } = await collectProviderMatches(
       this.options.providers ?? [],
       trigger,
     );
@@ -202,6 +202,7 @@ export class DurableWorkflowEngine {
         acceptedCount: 0,
         rejectedCount: 0,
         dropReason,
+        providerAnswers,
       });
       return { providerEventReceiptId: trigger.providerEventReceiptId };
     }
@@ -1691,9 +1692,11 @@ async function collectProviderMatches(
 ): Promise<{
   matches: readonly TriggerProviderMatch[];
   dropReason: ProviderEventDropReasonCode;
+  /** What each provider that names this source answered, for the drop log. */
+  providerAnswers: readonly string[];
 }> {
   if (!isTriggerEventName(trigger.source))
-    return { matches: [], dropReason: "no_trigger_for_source" };
+    return { matches: [], dropReason: "no_trigger_for_source", providerAnswers: [] };
   const matchingProviders = providers.filter((provider) =>
     provider.eventNames.some((name) => name === trigger.source),
   );
@@ -1708,6 +1711,10 @@ async function collectProviderMatches(
       reasons.find((reason) => reason === "configuration_unavailable") ??
       reasons.find((reason) => reason === "trigger_filters_rejected") ??
       "no_trigger_for_source",
+    providerAnswers: matchingProviders.map((provider, index) => {
+      const result = results[index];
+      return `${provider.name}:${typeof result === "string" ? result : `matches=${result?.length ?? 0}`}`;
+    }),
   };
 }
 

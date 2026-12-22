@@ -43,6 +43,8 @@ export function logProviderEventRouting(input: {
   acceptedCount: number;
   rejectedCount: number;
   dropReason?: string | undefined;
+  /** `provider:answer` for each provider that names the source, on a drop. */
+  providerAnswers?: readonly string[];
   log?: EventAuditLogger;
 }): void {
   (input.log ?? logger).info(
@@ -58,7 +60,12 @@ export function logProviderEventRouting(input: {
             acceptedCount: input.acceptedCount,
             rejectedCount: input.rejectedCount,
           }
-        : { reason: input.dropReason }),
+        : {
+            reason: input.dropReason,
+            ...(input.providerAnswers === undefined
+              ? {}
+              : { providerAnswers: input.providerAnswers }),
+          }),
     },
     "provider event routing completed",
   );
