@@ -83,6 +83,18 @@ const ReplyGuardContextSchema = z.object({
   }),
 });
 
+/**
+ * Every source the Slack provider matches. The runtime that swaps provider
+ * applications advertises this same list; a name missing there is dropped as
+ * `no_trigger_for_source` before this provider runs.
+ */
+export const SLACK_TRIGGER_EVENT_NAMES = [
+  "slack.mention",
+  "slack.message",
+  SLACK_THREAD_SIGNAL_SOURCE,
+  SLACK_REACTION_SOURCE,
+] as const;
+
 const SlackThreadSignalSchema = z
   .object({
     type: z.literal("message"),
@@ -736,12 +748,7 @@ export function createSlackTriggerProvider(options: {
 
   return {
     name: "slack",
-    eventNames: [
-      "slack.mention",
-      "slack.message",
-      SLACK_THREAD_SIGNAL_SOURCE,
-      SLACK_REACTION_SOURCE,
-    ],
+    eventNames: [...SLACK_TRIGGER_EVENT_NAMES],
     async match(trigger) {
       if (trigger.source === SLACK_THREAD_SIGNAL_SOURCE) {
         return matchThreadSignal(trigger);

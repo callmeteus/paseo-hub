@@ -23,6 +23,7 @@ import type {
 import { parseProviderApplicationConfiguration } from "./store.js";
 import type { SlackDeliveryStatus } from "../../triggers/slack/source/index.js";
 import { GITHUB_TRIGGER_SOURCE_NAMES } from "../../triggers/github/classification.js";
+import { SLACK_TRIGGER_EVENT_NAMES } from "../../triggers/slack/provider.js";
 import { hostedOutputs } from "./hosted-outputs.js";
 import {
   AutomationSyncError,
@@ -660,7 +661,9 @@ function actionNames(provider: Provider): readonly string[] {
 
 function eventNames(provider: Provider): TriggerProvider["eventNames"] {
   // The dispatcher drops an event that is missing here, before the real provider runs.
-  if (provider === "slack") return ["slack.mention", "slack.message", "slack.reaction"];
+  // `slack.thread_signal` was missing here, so no edit or reply in a thread ever reached
+  // an interrupt trigger. The list now comes from the provider itself.
+  if (provider === "slack") return [...SLACK_TRIGGER_EVENT_NAMES];
   if (provider === "discord") return ["discord.mention"];
   if (provider === "telegram") return ["telegram.message", "telegram.mention"];
   if (provider === "linear") return ["linear.issue", "linear.comment"];

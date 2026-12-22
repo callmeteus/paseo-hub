@@ -39,7 +39,14 @@ describe("dynamic provider runtime", () => {
       },
     });
     assert.ok(trigger);
-    assert.deepEqual(trigger.eventNames, ["slack.mention", "slack.message", "slack.reaction"]);
+    // Edits and thread replies arrive as slack.thread_signal. Without it here they never
+    // reached the Slack provider, so no interrupt trigger ever fired.
+    assert.deepEqual(trigger.eventNames, [
+      "slack.mention",
+      "slack.message",
+      "slack.thread_signal",
+      "slack.reaction",
+    ]);
     assert.deepEqual(
       slack.outputs.map((output) => output.type),
       [...SLACK_OUTPUT_TYPES],
