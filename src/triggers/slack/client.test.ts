@@ -1219,6 +1219,146 @@ describe("Slack Web API client thread check", () => {
     assert.equal(sent?.ts, "4.4");
     assert.deepEqual(bodies, [{ channel: "C1", text: "Top" }]);
   });
+
+  it("posts Slack metadata and keeps it on the text-only fallback", async () => {
+    const notice = {
+      event_type: "paseo_notice",
+      event_payload: { trigger_run_id: "run-1", step_id: "announce" },
+    };
+    const { client, bodies } = recordingClient([
+      { ok: false, error: "invalid_blocks" },
+      { ok: true, ts: "5.5", message: { ts: "5.5" } },
+    ]);
+
+    const sent = await client.sendMessage({
+      organizationId: "org-1",
+      teamId: "T1",
+      channelId: "C1",
+      content: "**Report**\n\n| Service | Status |\n|---|---|\n| api | ok |",
+      metadata: notice,
+    });
+
+    assert.equal(sent?.ts, "5.5");
+    assert.equal(bodies.length, 2);
+    assert.deepEqual(
+      bodies.map((body) => body["metadata"]),
+      [notice, notice],
+    );
+  });
+});
+
+describe("Slack Web API client metadata lookup", () => {
+  const metadata = {
+    event_type: "paseo_notice",
+    event_payload: { trigger_run_id: "run-1", step_id: "announce" },
+  };
+
+  it("finds the bot's own post with matching metadata using include_all_metadata", async () => {
+    const urls: string[] = [];
+    const client = createSlackBotClient({
+      tokenForWorkspace: () => Promise.resolve("xoxb-secret"),
+      fetch: async (input) => {
+        urls.push(requestUrl(input));
+        return Response.json({
+          ok: true,
+          messages: [
+            {
+              ts: "1700000001.000001",
+              user: "U1",
+              metadata,
+            },
+            {
+              ts: "1700000001.000002",
+              bot_id: "B1",
+              metadata: {
+                event_type: "paseo_notice",
+                event_payload: { trigger_run_id: "run-2", step_id: "announce" },
+              },
+            },
+            {
+              ts: "1700000001.000003",
+              bot_id: "B1",
+              metadata,
+            },
+          ],
+        });
+      },
+    });
+
+    const ts = await client.findMessageByMetadata?.({
+      organizationId: "org-1",
+      teamId: "T1",
+      channelId: "C1",
+      oldest: "1700000000.000000",
+      metadata,
+    });
+
+    assert.equal(ts, "1700000001.000003");
+    const url = new URL(urls[0] ?? "");
+    assert.equal(url.pathname, "/api/conversations.history");
+    assert.equal(url.searchParams.get("channel"), "C1");
+    assert.equal(url.searchParams.get("oldest"), "1700000000.000000");
+    assert.equal(url.searchParams.get("include_all_metadata"), "true");
+    assert.equal(url.searchParams.get("limit"), "100");
+  });
+
+  it("ignores metadata for another run or step and human messages", async () => {
+    const client = createSlackBotClient({
+      tokenForWorkspace: () => Promise.resolve("xoxb-secret"),
+      fetch: async () =>
+        Response.json({
+          ok: true,
+          messages: [
+            { ts: "1700000001.000001", user: "U1", metadata },
+            {
+              ts: "1700000001.000002",
+              bot_id: "B1",
+              metadata: {
+                event_type: "paseo_notice",
+                event_payload: { trigger_run_id: "run-other", step_id: "announce" },
+              },
+            },
+            {
+              ts: "1700000001.000003",
+              bot_id: "B1",
+              metadata: {
+                event_type: "paseo_notice",
+                event_payload: { trigger_run_id: "run-1", step_id: "other-step" },
+              },
+            },
+          ],
+        }),
+    });
+
+    const ts = await client.findMessageByMetadata?.({
+      organizationId: "org-1",
+      teamId: "T1",
+      channelId: "C1",
+      oldest: "1700000000.000000",
+      metadata,
+    });
+
+    assert.equal(ts, undefined);
+  });
+
+  it("fails the lookup when Slack refuses the history call", async () => {
+    const client = createSlackBotClient({
+      tokenForWorkspace: () => Promise.resolve("xoxb-secret"),
+      fetch: async () => Response.json({ ok: false, error: "ratelimited" }),
+    });
+
+    await assert.rejects(
+      () =>
+        client.findMessageByMetadata?.({
+          organizationId: "org-1",
+          teamId: "T1",
+          channelId: "C1",
+          oldest: "1700000000.000000",
+          metadata,
+        }) ?? Promise.reject(new Error("metadata lookup is missing")),
+      /ratelimited/u,
+    );
+  });
 });
 
 function recordingClient(answers: readonly Record<string, unknown>[]) {

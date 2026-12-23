@@ -5,6 +5,7 @@ import {
 } from "../triggers/configuration/any-daemon.js";
 import { outputContextForSlackAgentStep } from "../triggers/slack/agent-block.js";
 import type { SlackAgentOutcome } from "../triggers/slack/agent-block.js";
+import { slackNoticeOldestTs } from "../triggers/slack/notice-new-thread.js";
 import { slackReactGrant } from "../triggers/slack/react.js";
 import { continuationKey, type Conversation } from "../triggers/continuation.js";
 import { DatabaseUnavailableError } from "../db/errors.js";
@@ -122,7 +123,11 @@ export interface DurableWorkflowEngineOptions {
   postSlackMessage?: (
     outputContext: unknown,
     content: string,
-    options?: { newThread?: boolean },
+    options?: {
+      newThread?: boolean;
+      /** Identifies a new-thread notice so a retried wakeup finds its earlier post. */
+      notice?: { triggerRunId: string; stepId: string; oldest: string };
+    },
   ) => Promise<string | void>;
   /**
    * Applies one outcome reaction without launching an agent.
@@ -641,6 +646,7 @@ export class DurableWorkflowEngine {
       await this.failStaticStep(database, run, step.id, "slack notice is unavailable");
       return;
     }
+    let retryAfterPost = false;
     try {
       const content = renderExpressionTemplate(notice.text, context);
       if (notice.newThread === true) {
@@ -654,7 +660,14 @@ export class DurableWorkflowEngine {
           );
           return;
         }
-        const threadTs = await post(run.outputContext, content, { newThread: true });
+        const threadTs = await post(run.outputContext, content, {
+          newThread: true,
+          notice: {
+            triggerRunId: run.id,
+            stepId: step.id,
+            oldest: slackNoticeOldestTs(run.createdAt),
+          },
+        });
         if (typeof threadTs !== "string" || threadTs.length === 0) {
           throw new Error("Slack did not return the new thread message ts");
         }
@@ -665,12 +678,17 @@ export class DurableWorkflowEngine {
           target.channelId,
           threadTs,
         );
+        // Persistence failures after Slack accepted the post stay retryable: the wakeup's
+        // lease expires and the next attempt recovers this post by its metadata.
+        retryAfterPost = true;
         await database.updateTriggerRunOutputContext(run.id, movedContext, movedConversation);
       } else {
         await post(run.outputContext, content);
       }
       await database.succeedWorkflowStep(run.id, step.id, { sent: true }, this.now());
+      retryAfterPost = false;
     } catch (error) {
+      if (retryAfterPost) throw error;
       const reason = error instanceof Error ? error.message : "slack notice failed";
       await this.failStaticStep(database, run, step.id, reason);
     }

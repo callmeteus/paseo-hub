@@ -80,6 +80,27 @@ const SlackReadMessageSchema = SlackApiResponseSchema.extend({
     )
     .optional(),
 });
+const SlackMetadataMessageSchema = SlackApiResponseSchema.extend({
+  messages: z
+    .array(
+      z
+        .object({
+          ts: z.string().regex(/^\d+\.\d+$/u),
+          bot_id: z.string().min(1).max(255).optional(),
+          subtype: z.string().optional(),
+          metadata: z
+            .object({
+              event_type: z.string().optional(),
+              event_payload: z.record(z.string(), z.unknown()).optional(),
+            })
+            .passthrough()
+            .nullish(),
+        })
+        .passthrough(),
+    )
+    .optional(),
+  response_metadata: z.object({ next_cursor: z.string().optional() }).optional(),
+});
 const SlackPermalinkSchema = SlackApiResponseSchema.extend({
   permalink: z.string().min(1).optional(),
 });
@@ -102,7 +123,14 @@ const SlackUserGroupListSchema = SlackApiResponseSchema.extend({
 });
 const SLACK_API_TIMEOUT_MS = 10_000;
 const SLACK_THREAD_REPLIES_MAX_PAGES = 10;
+const SLACK_METADATA_HISTORY_MAX_PAGES = 10;
 const SLACK_THREAD_CONTEXT_LIMIT = 50;
+
+/** Slack message metadata attached to a notice so a retry can find the post it made. */
+export interface SlackMessageMetadata {
+  event_type: string;
+  event_payload: Readonly<Record<string, string>>;
+}
 
 /** What Slack returned. `ok: false` stays a result; the caller decides which errors are fatal. */
 export interface SlackApiResult {
@@ -206,7 +234,22 @@ export interface SlackBotClient {
     content: string;
     /** Block Kit on the message. Choice buttons use this when no stream is open. */
     blocks?: readonly Record<string, unknown>[];
+    /** Slack message metadata, such as the identity of a workflow notice. */
+    metadata?: SlackMessageMetadata;
   }): Promise<SlackApiResult | void>;
+  /**
+   * Finds a message this app posted earlier that carries matching Slack metadata.
+   *
+   * Reads `conversations.history` from `oldest` with `include_all_metadata`, considering
+   * only app-posted messages. Returns the earlier message's timestamp, or undefined.
+   */
+  findMessageByMetadata?(input: {
+    organizationId: string;
+    teamId: string;
+    channelId: string;
+    oldest: string;
+    metadata: SlackMessageMetadata;
+  }): Promise<string | undefined>;
   /**
    * Answers one person in a channel only they see. A click the policy refuses
    * uses this instead of changing the card.
@@ -597,6 +640,42 @@ export function createSlackBotClient(options: {
     }
 
     return result.messages?.find((message) => message.ts === input.messageTs);
+  }
+
+  async function findMessageByMetadata(input: {
+    organizationId: string;
+    teamId: string;
+    channelId: string;
+    oldest: string;
+    metadata: SlackMessageMetadata;
+  }): Promise<string | undefined> {
+    const wanted = Object.entries(input.metadata.event_payload);
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    for (let page = 0; page < SLACK_METADATA_HISTORY_MAX_PAGES; page += 1) {
+      const result = SlackMetadataMessageSchema.parse(
+        await queryJson(input.organizationId, input.teamId, "conversations.history", {
+          channel: input.channelId,
+          oldest: input.oldest,
+          include_all_metadata: "true",
+          limit: "100",
+          ...(cursor === undefined ? {} : { cursor }),
+        }),
+      );
+      if (!result.ok) throw new Error(`Slack API ${result.error ?? "unknown_error"}`);
+      for (const message of result.messages ?? []) {
+        if (message.bot_id === undefined && message.subtype !== "bot_message") continue;
+        if (message.metadata?.event_type !== input.metadata.event_type) continue;
+        const payload = message.metadata.event_payload;
+        if (payload === undefined) continue;
+        if (wanted.every(([name, value]) => payload[name] === value)) return message.ts;
+      }
+      const next = result.response_metadata?.next_cursor;
+      if (next === undefined || next.length === 0 || seenCursors.has(next)) return undefined;
+      seenCursors.add(next);
+      cursor = next;
+    }
+    return undefined;
   }
 
   async function readThreadMessages(input: {
@@ -1056,10 +1135,12 @@ export function createSlackBotClient(options: {
    * tables drawn as code blocks, so the answer is not lost.
    */
   async function sendMessage(input: Parameters<SlackBotClient["sendMessage"]>[0]) {
+    const metadata = input.metadata === undefined ? {} : { metadata: input.metadata };
     const post = async (body: Record<string, unknown>) => {
       const sent = await postAgentJson(input.organizationId, input.teamId, "chat.postMessage", {
         channel: input.channelId,
         thread_ts: input.threadTs,
+        ...metadata,
         ...body,
       });
       if (input.threadTs !== undefined && sent.ok) await verifyPostedInThread(input, sent);
@@ -1237,6 +1318,7 @@ export function createSlackBotClient(options: {
         name: input.name,
       }),
     readThreadMessages,
+    findMessageByMetadata,
     readSharedMessage,
     readMessage,
     readPermalink,

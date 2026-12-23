@@ -30,6 +30,15 @@ import { slackAgentOutputAvailable } from "../triggers/slack/agent-surface.js";
 import { UNLIMITED_TEMPLATE } from "../entitlements/catalog.js";
 import { EntitlementsService } from "../entitlements/service.js";
 import { createDurableWorkflowHandler } from "./engine.js";
+import {
+  createSlackNoticeNewThreadExecutor,
+  SLACK_NOTICE_NEW_THREAD_OUTPUT_TYPE,
+} from "../triggers/slack/notice-new-thread.js";
+import type {
+  SlackApiResult,
+  SlackBotClient,
+  SlackMessageMetadata,
+} from "../triggers/slack/client.js";
 import { currentProjectConfigurationFiles } from "../test-utils/current-project-configuration.js";
 import { createGitHubAuth } from "../auth/github.js";
 import {
@@ -246,6 +255,93 @@ describe("durable multi-step workflow engine", () => {
       run.conversation?.key,
       JSON.stringify(["slack", "team-1", "channel-1", "1700000001.000500"]),
     );
+  });
+
+  it("recovers a new-thread notice it posted when the DB move fails and the wakeup retries", async () => {
+    const fixture = await workflowFixture({
+      compiledConfiguration: noticeNewThreadConfiguration({ newThread: true }),
+    });
+    const provider = slackProvider(fixture);
+    const client = new NoticeHistorySlackClient();
+    const executeNotice = createSlackNoticeNewThreadExecutor({ client });
+    const posts: string[] = [];
+    const intents: LaunchMachineIntent[] = [];
+    let now = new Date("2026-08-06T12:00:00.000Z");
+    let failMove = true;
+    const updateContext = fixture.database.updateTriggerRunOutputContext.bind(fixture.database);
+    fixture.database.updateTriggerRunOutputContext = async (
+      triggerRunId,
+      outputContext,
+      conversation,
+    ) => {
+      if (failMove) {
+        failMove = false;
+        throw new Error("database write failed");
+      }
+      return updateContext(triggerRunId, outputContext, conversation);
+    };
+    const { handler, engine } = createDurableWorkflowHandler({
+      database: fixture.database,
+      entitlements: fixture.entitlements,
+      providers: [provider],
+      now: () => now,
+      leaseMs: 1_000,
+      postSlackMessage: async (outputContext, content, options) => {
+        if (options?.newThread !== true || options.notice === undefined) {
+          throw new Error("unexpected Slack notice");
+        }
+        posts.push(content);
+        const threadTs = await executeNotice({
+          agentExecutionId: "workflow-notice",
+          organizationId: "org-1",
+          toolType: SLACK_NOTICE_NEW_THREAD_OUTPUT_TYPE,
+          args: {
+            content,
+            trigger_run_id: options.notice.triggerRunId,
+            step_id: options.notice.stepId,
+            oldest: options.notice.oldest,
+          },
+          outputContext,
+        });
+        if (typeof threadTs !== "string") throw new Error("Slack notice did not return its ts");
+        return threadTs;
+      },
+      dispatchLaunchMachineIntent: async (intent) => {
+        intents.push(intent);
+        const execution = await fixture.database.findAgentExecutionByWorkflowStepRunId(
+          intent.workflowStepRunId!,
+        );
+        assert.ok(execution);
+        return { execution };
+      },
+    });
+
+    await handler(fixture.trigger("seven alerts"));
+    await engine.processAvailable();
+    const run = (
+      await fixture.database.findTriggerRunsByProviderEventReceiptId(fixture.providerEventReceiptId)
+    )[0]!;
+    assert.equal(run.status, "running");
+    assert.equal(client.posted.length, 1);
+    assert.deepEqual(client.posted[0]?.input.metadata, {
+      event_type: "paseo_notice",
+      event_payload: { trigger_run_id: run.id, step_id: "announce" },
+    });
+
+    now = new Date(now.getTime() + 1_001);
+    await engine.processAvailable();
+
+    assert.equal(posts.length, 2);
+    assert.equal(client.posted.length, 1);
+    const moved = await fixture.database.findTriggerRunById(run.id);
+    assert.equal(readRecord(moved?.outputContext)["threadTs"], "1700000001.000100");
+    assert.equal(readRecord(moved?.outputContext)["messageTs"], "1700000001.000100");
+    assert.equal(
+      moved?.conversation?.key,
+      JSON.stringify(["slack", "team-1", "channel-1", "1700000001.000100"]),
+    );
+    assert.equal(intents.length, 1);
+    assert.equal(readRecord(intents[0]?.outputContext)["threadTs"], "1700000001.000100");
   });
 
   it("keeps a notice without new_thread in the triggering thread", async () => {
@@ -2918,6 +3014,44 @@ function noticeNewThreadConfiguration(options: { newThread: boolean }): Compiled
     ].join("\n"),
   );
   return { environments: [compiled.environment], triggers: compiled.events };
+}
+
+class NoticeHistorySlackClient implements SlackBotClient {
+  posted: Array<{
+    input: Parameters<SlackBotClient["sendMessage"]>[0];
+    ts: string;
+  }> = [];
+
+  sendMessage(input: Parameters<SlackBotClient["sendMessage"]>[0]): Promise<SlackApiResult> {
+    const ts = `1700000001.${String(this.posted.length + 100).padStart(6, "0")}`;
+    this.posted.push({ input, ts });
+    return Promise.resolve({ ok: true, ts });
+  }
+
+  findMessageByMetadata(input: {
+    organizationId: string;
+    teamId: string;
+    channelId: string;
+    oldest: string;
+    metadata: SlackMessageMetadata;
+  }): Promise<string | undefined> {
+    const found = this.posted.find(({ input: posted }) => {
+      const metadata = posted.metadata;
+      if (metadata?.event_type !== input.metadata.event_type) return false;
+      return Object.entries(input.metadata.event_payload).every(
+        ([name, value]) => metadata.event_payload[name] === value,
+      );
+    });
+    return Promise.resolve(found?.ts);
+  }
+
+  addReaction(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  removeReaction(): Promise<void> {
+    return Promise.resolve();
+  }
 }
 
 function slackProvider(fixture: Fixture) {

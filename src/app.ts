@@ -268,13 +268,23 @@ export function createHubApplication(options: HubRuntimeOptions): HubApplication
     postSlackMessage: async (
       outputContext: unknown,
       content: string,
-      noticeOptions?: { newThread?: boolean },
+      noticeOptions?: {
+        newThread?: boolean;
+        notice?: { triggerRunId: string; stepId: string; oldest: string };
+      },
     ) => {
       if (noticeOptions?.newThread === true) {
+        const notice = noticeOptions.notice;
+        if (notice === undefined) throw new Error("Slack notice identity is missing");
         const ts = await outputRegistry.execute({
           agentExecutionId: "workflow-notice",
           toolType: SLACK_NOTICE_NEW_THREAD_OUTPUT_TYPE,
-          args: { content },
+          args: {
+            content,
+            trigger_run_id: notice.triggerRunId,
+            step_id: notice.stepId,
+            oldest: notice.oldest,
+          },
           outputContext,
         });
         if (typeof ts !== "string" || ts.length === 0) {
