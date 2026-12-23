@@ -5,8 +5,9 @@ before closing the database. PostgreSQL and embedded instances use the same poli
 settings to enable or tune it.
 
 A receipt expires when its `received_at` is strictly older than seven days, its committed drop
-reason is one of the four public unhandled-event reasons (`no_project_route`,
-`no_trigger_for_source`, `trigger_filters_rejected`, `configuration_unavailable`), and neither a
+reason is one of the five public unhandled-event reasons (`no_project_route`,
+`no_trigger_for_source`, `trigger_filters_rejected`, `configuration_unavailable`,
+`burst_suppressed`), and neither a
 trigger run nor an attachment capability references it. Admission snapshots in `accepted_routes`
 precede trigger matching and do not prove an event was handled. Receipts without a drop decision
 and internal markers for handled events such as `github_lifecycle` stay too. Expired receipts lose

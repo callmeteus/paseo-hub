@@ -7,8 +7,8 @@ export async function acceptWorkflowRun(client: QueryHandle, input: CreateAccept
     `insert into trigger_runs
            (id, organization_id, project_id, configuration_revision_id, provider_event_receipt_id,
            configured_trigger_name, outcome, status,
-            prompt, inputs, values, trigger_context, output_context, deadline_at, deadline_kind, rejection, created_at, conversation)
-         values (coalesce($1, gen_random_uuid()), $2, $3, $4, $5, $6, 'accepted', 'running', $7, $8, '{}'::jsonb, $9, $10, $11, null, null, $12, $13)
+            prompt, inputs, values, trigger_context, output_context, burst, deadline_at, deadline_kind, rejection, created_at, conversation)
+         values (coalesce($1, gen_random_uuid()), $2, $3, $4, $5, $6, 'accepted', 'running', $7, $8, '{}'::jsonb, $9, $10, $11, $12, null, null, $13, $14)
          on conflict (provider_event_receipt_id, project_id, configured_trigger_name) do nothing
          returning *`,
     [
@@ -22,6 +22,7 @@ export async function acceptWorkflowRun(client: QueryHandle, input: CreateAccept
       input.inputs,
       input.triggerContext,
       input.outputContext,
+      input.burst ?? null,
       input.deadlineAt,
       input.createdAt ?? new Date(),
       input.conversation ?? null,

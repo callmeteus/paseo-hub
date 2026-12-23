@@ -797,6 +797,69 @@ describe("durable multi-step workflow engine", () => {
     }
   });
 
+  it("collapses concurrent events into one burst run and suppresses the rest", async () => {
+    const now = new Date("2026-12-23T12:00:00.000Z");
+    const fixture = await workflowFixture({
+      rawConfiguration: burstConfiguration({ threshold: 3, window: "2m", quiet: "10m" }),
+    });
+    const { handler } = createDurableWorkflowHandler({
+      database: fixture.database,
+      entitlements: fixture.entitlements,
+      providers: [providerMatch(fixture.configuration, fixture.revisionId)],
+      now: () => now,
+    });
+    const events = await manualBurstEvents(fixture, 10);
+    await Promise.all(events.map((event) => handler(event)));
+
+    const runs = await fixture.database.listTriggerRunsForProject(fixture.projectId, 50);
+    assert.equal(runs.length, 3);
+    const normalRuns = runs.filter((run) => run.outcome === "accepted" && run.burst === null);
+    const burstRuns = runs.filter((run) => run.outcome === "accepted" && run.burst !== null);
+    assert.equal(normalRuns.length, 2);
+    assert.equal(burstRuns.length, 1);
+    assert.deepEqual(burstRuns[0]?.burst, { events: 3, since: now.toISOString() });
+
+    let suppressedReceipts = 0;
+    let liveReceipts = 0;
+    for (const event of events) {
+      const receipt = await fixture.database.findProviderEventReceiptById(
+        event.providerEventReceiptId,
+      );
+      assert.ok(receipt);
+      if (receipt.droppedReason === "burst_suppressed") suppressedReceipts += 1;
+      else {
+        assert.equal(receipt.droppedReason, null);
+        liveReceipts += 1;
+      }
+    }
+    assert.equal(suppressedReceipts, 7);
+    assert.equal(liveReceipts, 3);
+  });
+
+  it("starts one run per event when the trigger has no burst", async () => {
+    const fixture = await workflowFixture({ rawConfiguration: burstConfiguration() });
+    const { handler } = createDurableWorkflowHandler({
+      database: fixture.database,
+      entitlements: fixture.entitlements,
+      providers: [providerMatch(fixture.configuration, fixture.revisionId)],
+    });
+    const events = await manualBurstEvents(fixture, 4);
+    await Promise.all(events.map((event) => handler(event)));
+
+    const runs = await fixture.database.listTriggerRunsForProject(fixture.projectId, 50);
+    assert.equal(runs.length, 4);
+    for (const run of runs) {
+      assert.equal(run.outcome, "accepted");
+      if (run.outcome === "accepted") assert.equal(run.burst, null);
+    }
+    for (const event of events) {
+      const receipt = await fixture.database.findProviderEventReceiptById(
+        event.providerEventReceiptId,
+      );
+      assert.equal(receipt?.droppedReason, null);
+    }
+  });
+
   it("keeps a shared accepted receipt replayable when one project route has no workflow match", async () => {
     const fixture = await workflowFixture({ rawConfiguration: deadlineConfiguration() });
     const secondProject = await fixture.database.createProject({
@@ -2536,6 +2599,60 @@ function engineFor(
       };
     },
   });
+}
+
+function burstConfiguration(burst?: {
+  threshold: number;
+  window: string;
+  quiet: string;
+}): Record<string, unknown> {
+  return {
+    environments: [{ name: "runner", kind: "daemon", daemon: "runner", cwd: "/workspace" }],
+    triggers: [
+      {
+        name: "alert-storm",
+        on: "manual.run",
+        max_runtime: "1h",
+        ...(burst === undefined ? {} : { burst }),
+        steps: [
+          {
+            id: "work",
+            environment: "runner",
+            max_runtime: "10m",
+            idle_timeout: "1m",
+            agent: { provider: "codex" },
+            prompt: [{ text: "Handle ${{ paseo.prompt }}" }],
+          },
+        ],
+      },
+    ],
+  };
+}
+
+async function manualBurstEvents(
+  fixture: Fixture,
+  count: number,
+): Promise<readonly DurableProviderEvent[]> {
+  const template = fixture.trigger("event");
+  const events: DurableProviderEvent[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const receipt = await fixture.database.persistManualEvent({
+      organizationId: "org-1",
+      projectId: fixture.projectId,
+      deliveryId: `${fixture.deliveryId}-burst-${String(index)}`,
+      source: "manual.run",
+      payload: { input: `event ${String(index)}` },
+      receivedAt: new Date(),
+    });
+    if (receipt.status !== "accepted") throw new Error("burst receipt was not accepted");
+    events.push({
+      ...template,
+      providerEventReceiptId: receipt.event.providerEventReceiptId,
+      deliveryId: receipt.event.deliveryId,
+      payload: { input: `event ${String(index)}` },
+    });
+  }
+  return events;
 }
 
 function deadlineConfiguration(options: { idleTimeout?: string } = {}): Record<string, unknown> {

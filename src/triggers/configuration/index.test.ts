@@ -896,6 +896,107 @@ it("accepts feedback buttons and still rejects a block the schema cannot host", 
   );
 });
 
+it("compiles burst thresholds and durations for single-agent and flow runs", () => {
+  const single = compileTriggerDocument(`
+name: alert-storm
+enabled: true
+on:
+  manual.run: {}
+burst:
+  threshold: 3
+  window: 2m
+  quiet: 10m
+run:
+  target:
+    daemon: office
+    cwd: /workspace
+  agent:
+    provider: codex
+    mode: agent
+  prompt: "Storm \${{ paseo.burst.events }} since \${{ paseo.burst.since }}"
+`);
+  assert.deepEqual(single.events[0]?.burst, {
+    threshold: 3,
+    windowMs: 120_000,
+    quietMs: 600_000,
+  });
+  parseCompiledHubConfig({ environments: [single.environment], triggers: single.events });
+
+  const flow = compileTriggerDocument(`
+name: alert-flow
+enabled: true
+on:
+  manual.run: {}
+burst:
+  threshold: 4
+  window: 30s
+  quiet: 1h
+run:
+  target:
+    daemon: office
+    cwd: /workspace
+  reactions:
+    - id: storm
+      if:
+        condition: "\${{ paseo.burst }}"
+        then:
+          - id: summarize
+            agent:
+              provider: codex
+              mode: agent
+            prompt: "Storm of \${{ paseo.burst.events }}"
+        else:
+          - id: handle
+            agent:
+              provider: codex
+              mode: agent
+            prompt: Handle one alert.
+`);
+  assert.deepEqual(flow.events[0]?.burst, {
+    threshold: 4,
+    windowMs: 30_000,
+    quietMs: 3_600_000,
+  });
+  parseCompiledHubConfig({ environments: [flow.environment], triggers: flow.events });
+});
+
+it("rejects an invalid burst block", () => {
+  const burstTrigger = `
+name: alert-storm
+enabled: true
+on:
+  manual.run: {}
+burst:
+  threshold: 3
+  window: 2m
+  quiet: 10m
+run:
+  target:
+    daemon: office
+    cwd: /workspace
+  agent:
+    provider: codex
+    mode: agent
+  prompt: Handle it
+`;
+  assert.throws(
+    () => parseTriggerDocument(burstTrigger.replace("threshold: 3", "threshold: 1")),
+    /burst\.threshold/u,
+  );
+  assert.throws(
+    () => compileTriggerDocument(burstTrigger.replace("window: 2m", "window: soon")),
+    (error: unknown) => {
+      assert.ok(error instanceof TriggerDocumentError);
+      assert.match(error.message, /burst\.window/u);
+      return true;
+    },
+  );
+  assert.throws(
+    () => parseTriggerDocument(burstTrigger.replace("quiet: 10m", "quiet: 10m\n  extra: true")),
+    TriggerDocumentError,
+  );
+});
+
 it("rejects a condition with no branch and a wait with a bad duration", () => {
   assert.throws(
     () =>

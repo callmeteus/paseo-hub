@@ -1,5 +1,6 @@
 import type { AgentExecutionStatus, MachineSource, MachineStatus } from "./schema.js";
 import type { JsonValue } from "../config/compiler.js";
+import type { TriggerRunBurst } from "../workflows/burst-gate.js";
 import type { LaunchMachineIntent } from "../dispatcher/launch-machine-intent.js";
 import type { InvocationRejection } from "../triggers/invocation.js";
 import type { ProviderEventDropReasonCode } from "../triggers/drop-reason.js";
@@ -894,6 +895,7 @@ interface TriggerRunEvidence {
   values: unknown;
   triggerContext: unknown;
   outputContext: unknown;
+  burst: TriggerRunBurst | null;
   createdAt: Date;
 }
 
@@ -968,6 +970,7 @@ export interface CreateAcceptedTriggerRunInput {
   values?: unknown;
   triggerContext: unknown;
   outputContext: unknown;
+  burst?: TriggerRunBurst | null;
   deadlineAt: Date;
   stepIds: readonly string[];
   createdAt?: Date;

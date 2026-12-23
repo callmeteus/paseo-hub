@@ -3,6 +3,7 @@ import { ScheduleRepository } from "../triggers/schedule/index.js";
 import { acceptWorkflowRun } from "./workflow-intake.js";
 import { randomUUID } from "node:crypto";
 import type { LaunchMachineIntent } from "../dispatcher/launch-machine-intent.js";
+import type { TriggerRunBurst } from "../workflows/burst-gate.js";
 import { parseCompiledHubConfig, type JsonValue } from "../config/compiler.js";
 import { parseInvocationInputs, parseInvocationRejection } from "../triggers/invocation.js";
 import type { ProviderEventDropReasonCode } from "../triggers/drop-reason.js";
@@ -4418,7 +4419,8 @@ class PgDatabase implements Database {
            'no_project_route',
            'no_trigger_for_source',
            'trigger_filters_rejected',
-           'configuration_unavailable'
+           'configuration_unavailable',
+           'burst_suppressed'
          )
          and not exists (
            select 1 from trigger_runs runs
@@ -5239,6 +5241,7 @@ interface TriggerRunRow extends QueryRow {
   values: unknown;
   trigger_context: unknown;
   output_context: unknown;
+  burst: TriggerRunBurst | null;
   deadline_at: Date | null;
   deadline_kind: WorkflowDeadlineKind | null;
   failure_reason: string | null;
@@ -5326,6 +5329,7 @@ function toTriggerRunRecord(row: TriggerRunRow): TriggerRunRecord {
     values: row.values,
     triggerContext: row.trigger_context,
     outputContext: row.output_context,
+    burst: row.burst,
     createdAt: row.created_at,
   };
   if (row.outcome === "rejected") {

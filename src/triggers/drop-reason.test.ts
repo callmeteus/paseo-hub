@@ -8,6 +8,10 @@ describe("provider event drop reasons", () => {
       providerEventDropReasonSummary("trigger_filters_rejected"),
       "The event did not pass the configured trigger filters.",
     );
+    assert.equal(
+      providerEventDropReasonSummary("burst_suppressed"),
+      "The event was suppressed because the trigger is in a burst.",
+    );
     assert.equal(providerEventDropReasonSummary("PRIVATE-EVENT-BODY"), null);
   });
 });

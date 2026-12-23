@@ -438,6 +438,15 @@ const AuthoredTriggerSchema = z
       .object({ matches_regex: z.string().min(1) })
       .strict()
       .optional(),
+    /** Collapses an event storm into one run. */
+    burst: z
+      .object({
+        threshold: z.number().int().min(2),
+        window: z.string().min(1),
+        quiet: z.string().min(1),
+      })
+      .strict()
+      .optional(),
     filters: AuthoredTriggerFilterSchema.optional(),
     /** Locale of the system messages this trigger posts. Absent reads as English. */
     locale: LocaleSchema.optional(),
@@ -643,6 +652,7 @@ export interface CompiledTrigger {
   /** Tool names withheld from every execution of this trigger. */
   deniedTools?: readonly string[] | undefined;
   replyGuard?: { matchesRegex: string } | undefined;
+  burst?: { threshold: number; windowMs: number; quietMs: number } | undefined;
   filters?: CompiledTriggerFilter | undefined;
   /** Rails enforced when this run sends a message. Absent means no extra restriction. */
   guardrails?: readonly Guardrail[] | undefined;
@@ -847,6 +857,14 @@ const CompiledTriggerSchema: z.ZodType<CompiledTrigger> = z
       .object({ matchesRegex: z.string().min(1) })
       .strict()
       .optional(),
+    burst: z
+      .object({
+        threshold: z.number().int().min(2),
+        windowMs: z.number().int().positive().max(MAX_DURATION_MS),
+        quietMs: z.number().int().positive().max(MAX_DURATION_MS),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -955,6 +973,18 @@ function compileTrigger(
     validateEnvironmentInputChoices(trigger, inputs, environmentNames, environments),
   );
   const values = compileValues(trigger);
+  const burst =
+    trigger.burst === undefined
+      ? undefined
+      : {
+          threshold: trigger.burst.threshold,
+          windowMs: compileAt([...triggerPath, "burst", "window"], () =>
+            parseDurationMs(trigger.burst!.window, `trigger ${trigger.name} burst.window`),
+          ),
+          quietMs: compileAt([...triggerPath, "burst", "quiet"], () =>
+            parseDurationMs(trigger.burst!.quiet, `trigger ${trigger.name} burst.quiet`),
+          ),
+        };
   const steps = trigger.steps.map((step) =>
     compileStep(
       trigger,
@@ -982,6 +1012,7 @@ function compileTrigger(
     ...(trigger.reply_guard === undefined
       ? {}
       : { replyGuard: { matchesRegex: trigger.reply_guard.matches_regex } }),
+    ...(burst === undefined ? {} : { burst }),
     ...(trigger.filters === undefined
       ? {}
       : {
@@ -1749,6 +1780,15 @@ function validateExpressionContract(
         if (!contextAllowed) throw new Error(`${path} uses paseo.context outside a step prompt`);
         return;
       }
+      if (
+        reference.path === "burst" ||
+        (Array.isArray(reference.path) && reference.path[0] === "burst")
+      ) {
+        if (authorityBearing) {
+          throw new Error(`${path} uses paseo.burst in an authority-bearing field`);
+        }
+        return;
+      }
       if (reference.path[0] === "execution") {
         throw new Error(
           `${path} uses paseo.execution outside environment worktree.newBranch or a step title`,
@@ -2074,10 +2114,13 @@ function isExpressionPath(value: unknown): boolean {
   return (
     value["namespace"] === "paseo" &&
     (value["path"] === "prompt" ||
+      value["path"] === "burst" ||
       (Array.isArray(value["path"]) &&
         value["path"].length === 2 &&
         ((value["path"][0] === "inputs" && typeof value["path"][1] === "string") ||
-          (value["path"][0] === "execution" && value["path"][1] === "id"))))
+          (value["path"][0] === "execution" && value["path"][1] === "id") ||
+          (value["path"][0] === "burst" &&
+            (value["path"][1] === "events" || value["path"][1] === "since")))))
   );
 }
 

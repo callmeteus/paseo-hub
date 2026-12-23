@@ -53,6 +53,7 @@ import type {
 } from "../triggers/index.js";
 import type { ProviderEventDropReasonCode } from "../triggers/drop-reason.js";
 import { logProviderEventRouting } from "../triggers/audit.js";
+import { BurstGate, type TriggerRunBurst } from "./burst-gate.js";
 import {
   asTriggerContextValue,
   continuationAgentIdentity,
@@ -148,6 +149,7 @@ export class DurableWorkflowEngine {
   private readonly leaseMs: number;
   private readonly workerIntervalMs: number;
   private readonly now: () => Date;
+  private readonly burstGate: BurstGate;
   private workerTimer: NodeJS.Timeout | undefined;
   private processing: Promise<void> | undefined;
   private terminalNotificationProcessing: Promise<void> | undefined;
@@ -159,6 +161,7 @@ export class DurableWorkflowEngine {
     this.leaseMs = options.leaseMs ?? DEFAULT_WAKEUP_LEASE_MS;
     this.workerIntervalMs = options.workerIntervalMs ?? DEFAULT_WORKER_INTERVAL_MS;
     this.now = options.now ?? (() => new Date());
+    this.burstGate = new BurstGate(this.now);
   }
 
   start(): void {
@@ -202,6 +205,8 @@ export class DurableWorkflowEngine {
         triggerNames: [],
         acceptedCount: 0,
         rejectedCount: 0,
+        suppressedTriggerNames: [],
+        suppressedCount: 0,
         dropReason,
         providerAnswers,
       });
@@ -225,6 +230,7 @@ export class DurableWorkflowEngine {
     }
     const runnableMatches = matches.filter((match) => match.interruptOnly !== true);
     const createdAt = this.now();
+    const suppressedTriggerNames: string[] = [];
     await Promise.all(
       runnableMatches.map(async (match) => {
         const configurationRevisionId =
@@ -258,6 +264,18 @@ export class DurableWorkflowEngine {
         );
         if (compiledTrigger === undefined)
           throw new Error(`compiled trigger not found: ${acceptedMatch.triggerName}`);
+        let burst: TriggerRunBurst | null = null;
+        if (compiledTrigger.burst !== undefined) {
+          const decision = this.burstGate.decide(
+            JSON.stringify([trigger.organizationId, acceptedMatch.triggerName]),
+            compiledTrigger.burst,
+          );
+          if (decision.kind === "suppressed") {
+            suppressedTriggerNames.push(acceptedMatch.triggerName);
+            return;
+          }
+          if (decision.kind === "start") burst = decision.burst;
+        }
         if (
           compiledTrigger.filters?.interrupt_active_thread_execution === true &&
           acceptedMatch.conversation !== null &&
@@ -286,6 +304,7 @@ export class DurableWorkflowEngine {
           inputs: acceptedMatch.invocation.inputs,
           triggerContext: acceptedMatch.triggerContext,
           outputContext: acceptedMatch.outputContext,
+          burst,
           conversation: acceptedMatch.conversation,
           deadlineAt: runDeadline,
           stepIds: compiledTrigger.steps.map((step) => step.id),
@@ -294,6 +313,14 @@ export class DurableWorkflowEngine {
         if (created.created) await this.deliverWorkflowRunAccepted(created.run);
       }),
     );
+    const suppressedCount = suppressedTriggerNames.length;
+    const allSuppressed = runnableMatches.length > 0 && suppressedCount === runnableMatches.length;
+    if (allSuppressed) {
+      await this.options.database.markProviderEventDropped(
+        trigger.providerEventReceiptId,
+        "burst_suppressed",
+      );
+    }
     logProviderEventRouting({
       source: trigger.source,
       deliveryId: trigger.deliveryId,
@@ -303,6 +330,9 @@ export class DurableWorkflowEngine {
       acceptedCount: runnableMatches.filter(isAcceptedTriggerProviderMatch).length,
       rejectedCount: runnableMatches.filter((match) => match.invocation.status === "rejected")
         .length,
+      suppressedTriggerNames,
+      suppressedCount,
+      ...(allSuppressed ? { dropReason: "burst_suppressed" } : {}),
     });
     return { providerEventReceiptId: trigger.providerEventReceiptId };
   }
@@ -1551,6 +1581,7 @@ function workflowContext(
       steps.map((step) => [step.stepId, { status: step.status, output: step.output }]),
     ),
     values,
+    burst: run.burst,
   };
 }
 

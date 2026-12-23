@@ -73,6 +73,11 @@ describe("database migrations", () => {
     assert.match(cutover, /preserve|disposition/iu);
   });
 
+  it("adds a nullable burst marker to trigger runs", () => {
+    const migration = readFileSync(join(here, "../../drizzle/0055_trigger_run_burst.sql"), "utf8");
+    assert.match(migration, /ALTER TABLE "trigger_runs" ADD COLUMN "burst" jsonb;/u);
+  });
+
   it("backfills app onboarding only for installations that already exist", () => {
     const migration = readFileSync(join(here, "../../drizzle/0035_smooth_wonder_man.sql"), "utf8");
     assert.match(migration, /UPDATE "instance_bootstrap"[\s\S]*app_onboarding_completed_at/u);

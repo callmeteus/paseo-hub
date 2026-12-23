@@ -1,9 +1,16 @@
 import type { JsonPrimitive, JsonValue } from "../config/compiler.js";
+import type { TriggerRunBurst } from "./burst-gate.js";
 
 export type ExpressionPath =
   | {
       namespace: "paseo";
-      path: "prompt" | "context" | ["inputs", string] | ["execution", "id"];
+      path:
+        | "prompt"
+        | "context"
+        | "burst"
+        | ["burst", "events" | "since"]
+        | ["inputs", string]
+        | ["execution", "id"];
     }
   | { namespace: "steps"; stepId: string; path: readonly string[] }
   | { namespace: "values"; name: string };
@@ -26,6 +33,7 @@ export interface ExpressionContext {
   steps: Readonly<Record<string, { status: string; output: unknown }>>;
   values: Readonly<Record<string, Expression>>;
   executionId?: string;
+  burst?: TriggerRunBurst | null;
 }
 
 export class ExpressionSyntaxError extends Error {
@@ -179,6 +187,16 @@ function parsePaseoPath(parts: readonly string[]): Expression {
   }
   if (parts[1] === "context" && parts.length === 2) {
     return { kind: "path", value: { namespace: "paseo", path: "context" } };
+  }
+  if (parts[1] === "burst" && parts.length === 2) {
+    return { kind: "path", value: { namespace: "paseo", path: "burst" } };
+  }
+  if (
+    parts[1] === "burst" &&
+    parts.length === 3 &&
+    (parts[2] === "events" || parts[2] === "since")
+  ) {
+    return { kind: "path", value: { namespace: "paseo", path: ["burst", parts[2]] } };
   }
   if (parts[1] === "inputs" && parts.length === 3) {
     return { kind: "path", value: { namespace: "paseo", path: ["inputs", parts[2]!] } };
@@ -376,18 +394,31 @@ function operatorPrecedence(operator: BinaryOperator): number {
   return 4;
 }
 
-function readPath(path: ExpressionPath, context: ExpressionContext): JsonValue {
-  if (path.namespace === "paseo") {
-    if (path.path === "prompt") return context.prompt;
-    if (path.path === "context") return context.context;
-    if (path.path[0] === "execution") {
-      if (context.executionId === undefined) {
-        throw new ExpressionEvaluationError("execution ID is unavailable");
-      }
-      return context.executionId;
-    }
-    return context.inputs[path.path[1]] ?? null;
+function readPaseoPath(
+  path: Extract<ExpressionPath, { namespace: "paseo" }>["path"],
+  context: ExpressionContext,
+): JsonValue {
+  if (path === "prompt") return context.prompt;
+  if (path === "context") return context.context;
+  if (path === "burst") {
+    if (context.burst === undefined || context.burst === null) return null;
+    return { events: context.burst.events, since: context.burst.since };
   }
+  if (Array.isArray(path) && path[0] === "burst") {
+    if (context.burst === undefined || context.burst === null) return null;
+    return path[1] === "events" ? context.burst.events : context.burst.since;
+  }
+  if (Array.isArray(path) && path[0] === "execution") {
+    if (context.executionId === undefined) {
+      throw new ExpressionEvaluationError("execution ID is unavailable");
+    }
+    return context.executionId;
+  }
+  return context.inputs[path[1]] ?? null;
+}
+
+function readPath(path: ExpressionPath, context: ExpressionContext): JsonValue {
+  if (path.namespace === "paseo") return readPaseoPath(path.path, context);
   if (path.namespace === "values") {
     const expression = context.values[path.name];
     if (expression === undefined)

@@ -36,4 +36,33 @@ describe("workflow expression context", () => {
       "trigger-64ae56ff-281c-4c5f-bf5c-d572f125c702",
     );
   });
+
+  it("exposes the burst marker on a burst run and null otherwise", () => {
+    const burst = { events: 5, since: "2026-12-23T12:00:00.000Z" };
+    const base = {
+      prompt: "",
+      context: null,
+      inputs: {},
+      steps: {},
+      values: {},
+    };
+    const burstContext = { ...base, burst };
+    assert.deepEqual(parseExpression("${{ paseo.burst }}"), {
+      kind: "path",
+      value: { namespace: "paseo", path: "burst" },
+    });
+    assert.equal(
+      renderExpressionTemplate("${{ paseo.burst }}", burstContext),
+      JSON.stringify(burst),
+    );
+    assert.equal(renderExpressionTemplate("${{ paseo.burst.events }}", burstContext), "5");
+    assert.equal(
+      renderExpressionTemplate("${{ paseo.burst.since }}", burstContext),
+      "2026-12-23T12:00:00.000Z",
+    );
+    assert.equal(renderExpressionTemplate("${{ paseo.burst }}", base), "null");
+    assert.equal(renderExpressionTemplate("${{ paseo.burst.events }}", base), "null");
+    assert.equal(renderExpressionTemplate("${{ paseo.burst.since }}", base), "null");
+    assert.equal(renderExpressionTemplate("${{ paseo.burst }}", { ...base, burst: null }), "null");
+  });
 });

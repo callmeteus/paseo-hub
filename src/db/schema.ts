@@ -17,6 +17,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import type { LaunchMachineIntent } from "../dispatcher/launch-machine-intent.js";
+import type { TriggerRunBurst } from "../workflows/burst-gate.js";
 import { INVITATION_ROLES, ORGANIZATION_ROLES } from "../auth/organization-contract.js";
 import { API_KEY_SCOPES } from "../auth/api-key-contract.js";
 
@@ -427,6 +428,7 @@ export const triggerRuns = pgTable(
     values: jsonb().notNull().default({}),
     triggerContext: jsonb("trigger_context").notNull().default({}),
     outputContext: jsonb("output_context").notNull().default({}),
+    burst: jsonb().$type<TriggerRunBurst>(),
     deadlineAt: timestamp("deadline_at", { withTimezone: true }),
     deadlineKind: text("deadline_kind").$type<"step_hard" | "step_idle" | "whole_run">(),
     failureReason: text("failure_reason"),

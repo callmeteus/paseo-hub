@@ -42,6 +42,8 @@ export function logProviderEventRouting(input: {
   triggerNames: readonly string[];
   acceptedCount: number;
   rejectedCount: number;
+  suppressedTriggerNames?: readonly string[] | undefined;
+  suppressedCount?: number | undefined;
   dropReason?: string | undefined;
   /** `provider:answer` for each provider that names the source, on a drop. */
   providerAnswers?: readonly string[];
@@ -66,6 +68,10 @@ export function logProviderEventRouting(input: {
               ? {}
               : { providerAnswers: input.providerAnswers }),
           }),
+      ...(input.suppressedTriggerNames === undefined
+        ? {}
+        : { suppressedTriggerNames: input.suppressedTriggerNames }),
+      ...(input.suppressedCount === undefined ? {} : { suppressedCount: input.suppressedCount }),
     },
     "provider event routing completed",
   );

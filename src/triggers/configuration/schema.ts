@@ -618,6 +618,19 @@ export const TriggerDocumentSchema = z
     values: z.record(z.string(), TriggerValueSchema).optional(),
     /** A distinct whole-trigger deadline; new one-run triggers normally omit it. */
     max_runtime: z.string().min(1).optional(),
+    /**
+     * Collapses an event storm into one run. `threshold` matching events inside
+     * `window` start a burst; later matching events are suppressed until `quiet`
+     * passes with no event. See docs/trigger-burst.md.
+     */
+    burst: z
+      .object({
+        threshold: z.number().int().min(2),
+        window: z.string().min(1),
+        quiet: z.string().min(1),
+      })
+      .strict()
+      .optional(),
     run: RunSchema,
   })
   .strict()

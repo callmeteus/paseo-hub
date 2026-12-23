@@ -308,6 +308,10 @@ class MemoryDatabase implements Database {
       values: freezeEvidence(input.values ?? {}),
       triggerContext: freezeEvidence(input.triggerContext),
       outputContext: freezeEvidence(input.outputContext),
+      burst:
+        input.burst === undefined || input.burst === null
+          ? null
+          : freezeEvidence({ ...input.burst }),
       deadlineAt: input.deadlineAt,
       deadlineKind: null,
       failureReason: null,
@@ -381,6 +385,7 @@ class MemoryDatabase implements Database {
       values: freezeEvidence(input.values ?? {}),
       triggerContext: freezeEvidence(input.triggerContext),
       outputContext: freezeEvidence(input.outputContext),
+      burst: null,
       rejection: freezeEvidence(input.rejection),
       createdAt: now,
       completedAt: now,

@@ -79,6 +79,7 @@ export function compileTriggerDocument(yaml: string): CompiledTriggerDocument {
       max_runtime: authored.max_runtime ?? documentDeadline(authored, flattened),
       ...deniedToolsFor(authored.run),
       ...replyGuardFor(authored.run),
+      ...(authored.burst === undefined ? {} : { burst: authored.burst }),
       filters: authoredFilters(event, definition),
       steps: flattened === undefined ? [legacyAgentStep(authored, allowOutputs)] : flattened.steps,
     };

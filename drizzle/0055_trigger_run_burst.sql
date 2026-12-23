@@ -1,0 +1,1 @@
+ALTER TABLE "trigger_runs" ADD COLUMN "burst" jsonb;
