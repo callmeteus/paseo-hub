@@ -416,7 +416,7 @@ describe("Slack Phase 1 trigger provider", () => {
     );
   });
 
-  it("opens an agent session when the step opts in and leaves the legacy status alone", async () => {
+  it("opens an agent session when the step opts in, ends it suspended, and leaves the legacy status alone", async () => {
     resetSlackAgentSurfaceForTests();
     const database = createMemoryDatabase();
     const base = configuration();
@@ -459,7 +459,7 @@ describe("Slack Phase 1 trigger provider", () => {
       client.agentSessions.map((call) => ({ status: call.status, title: call.title })),
       [
         { status: "processing", title: "Pedido" },
-        { status: "active", title: undefined },
+        { status: "suspended", title: undefined },
       ],
     );
   });
