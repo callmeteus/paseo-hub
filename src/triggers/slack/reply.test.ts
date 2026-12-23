@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "vitest";
-import { type SlackBotClient, createSlackBotClient } from "./client.js";
+import { SlackThreadGoneError, type SlackBotClient, createSlackBotClient } from "./client.js";
 import { SlackOutboundTextError } from "./outbound.js";
 import { createSlackReplyExecutor } from "./reply.js";
 
@@ -63,7 +63,11 @@ describe("Slack reply output", () => {
         const body: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
         assert.ok(typeof body === "object" && body !== null);
         bodies.push(Object.fromEntries(Object.entries(body)));
-        return Response.json({ ok: true, ts: "1700000001.000001" });
+        return Response.json({
+          ok: true,
+          ts: "1700000001.000001",
+          message: { ts: "1700000001.000001", thread_ts: "1700000000.000001", text: "..." },
+        });
       },
     });
     const execute = createSlackReplyExecutor({ client });
@@ -104,6 +108,45 @@ describe("Slack reply output", () => {
         ],
       },
     ]);
+  });
+
+  it("fails a reply Slack posted outside the thread and deletes it", async () => {
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const client = createSlackBotClient({
+      tokenForWorkspace: () => Promise.resolve("xoxb-secret"),
+      fetch: async (input, init) => {
+        const url = requestUrl(input);
+        const body: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+        assert.ok(typeof body === "object" && body !== null);
+        calls.push({ url, body: Object.fromEntries(Object.entries(body)) });
+        if (url.endsWith("/chat.postMessage")) {
+          return Response.json({
+            ok: true,
+            ts: "900.2",
+            message: { ts: "900.2", text: "Done" },
+          });
+        }
+        return Response.json({ ok: true });
+      },
+    });
+    const execute = createSlackReplyExecutor({ client });
+
+    await assert.rejects(
+      () =>
+        execute({
+          agentExecutionId: "execution-gone",
+          toolType: "slack.reply",
+          args: { content: "Done" },
+          outputContext: slackContext(),
+        }),
+      SlackThreadGoneError,
+    );
+
+    assert.deepEqual(
+      calls.map((call) => call.url),
+      ["https://slack.com/api/chat.postMessage", "https://slack.com/api/chat.delete"],
+    );
+    assert.deepEqual(calls[1]?.body, { channel: "C1", ts: "900.2" });
   });
 
   it("rejects invalid arguments before calling Slack", async () => {
@@ -345,6 +388,11 @@ describe("Slack reply output", () => {
     }
   });
 });
+
+function requestUrl(input: RequestInfo | URL): string {
+  if (typeof input === "string") return input;
+  return input instanceof URL ? input.toString() : input.url;
+}
 
 function slackContext(locale?: string) {
   return {

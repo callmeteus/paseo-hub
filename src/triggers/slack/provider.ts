@@ -30,7 +30,7 @@ import {
   slackAgentTargetFromOpenBook,
   type SlackAgentRunTarget,
 } from "./agent-surface.js";
-import type { SlackBotClient, SlackThreadMessage } from "./client.js";
+import { SlackThreadGoneError, type SlackBotClient, type SlackThreadMessage } from "./client.js";
 import {
   NormalizedSlackMentionEventSchema,
   SLACK_THREAD_SIGNAL_SOURCE,
@@ -1584,22 +1584,42 @@ async function failWithNotice(
   notice: { summary: string; details: string },
 ): Promise<void> {
   const locale = event.locale ?? "en";
-  await client.sendMessage({
-    organizationId: event.organizationId,
-    teamId: event.teamId,
-    channelId: event.channelId,
-    threadTs: event.threadTs,
-    content: notice.summary,
-    ...(notice.details.length === 0
-      ? {}
-      : {
-          blocks: slackFailureBlocks({
-            summary: notice.summary,
-            details: notice.details,
-            locale,
-            organizationId: event.organizationId,
-            expanded: false,
+  try {
+    await client.sendMessage({
+      organizationId: event.organizationId,
+      teamId: event.teamId,
+      channelId: event.channelId,
+      threadTs: event.threadTs,
+      content: notice.summary,
+      ...(notice.details.length === 0
+        ? {}
+        : {
+            blocks: slackFailureBlocks({
+              summary: notice.summary,
+              details: notice.details,
+              locale,
+              organizationId: event.organizationId,
+              expanded: false,
+            }),
           }),
-        }),
-  });
+    });
+  } catch (error) {
+    if (!(error instanceof SlackThreadGoneError)) throw error;
+    reportFailure(
+      error,
+      {
+        operation: "slack.failure_notice.thread_gone",
+        component: "triggers",
+        provider: "slack",
+      },
+      {
+        kind: "conflict",
+        diagnostic: {
+          teamId: event.teamId,
+          channelId: event.channelId,
+          threadTs: event.threadTs,
+        },
+      },
+    );
+  }
 }

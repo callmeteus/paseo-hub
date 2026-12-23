@@ -38,6 +38,7 @@ import {
   renderLoadedInstruction,
 } from "../workflows/prompt-instructions.js";
 import { SlackAgentSurfaceError } from "../triggers/slack/agent-surface.js";
+import { SlackThreadGoneError } from "../triggers/slack/client.js";
 import { SlackOutboundTextError } from "../triggers/slack/outbound.js";
 import { SlackReadMessagesError } from "../triggers/slack/read-messages.js";
 import { SlackPostRefusal } from "../triggers/slack/post.js";
@@ -836,13 +837,15 @@ function isAgentFacingRefusal(
   | SlackAgentSurfaceError
   | SlackOutboundTextError
   | SlackReadMessagesError
-  | SlackPostRefusal {
+  | SlackPostRefusal
+  | SlackThreadGoneError {
   return (
     error instanceof GuardrailRefusal ||
     error instanceof SlackAgentSurfaceError ||
     error instanceof SlackOutboundTextError ||
     error instanceof SlackReadMessagesError ||
-    error instanceof SlackPostRefusal
+    error instanceof SlackPostRefusal ||
+    error instanceof SlackThreadGoneError
   );
 }
 
@@ -930,7 +933,9 @@ async function executeOutputCall(
     }
     return toolFailure(
       withReference(
-        `Output delivery failed. Check the provider connection and output configuration before calling \`${toolName}\` again.`,
+        failure.kind === "timeout"
+          ? `Output delivery timed out and the outcome is unknown: the message may already have been posted. Do not resend the same text; check the destination before sending anything else.`
+          : `Output delivery failed. Check the provider connection and output configuration before calling \`${toolName}\` again.`,
         failure.requestId,
       ),
     );

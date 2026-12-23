@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, vi } from "vitest";
 import { logger } from "../../logger.js";
-import { createSlackBotClient } from "./client.js";
+import { createSlackBotClient, SlackThreadGoneError } from "./client.js";
 
 describe("Slack Web API client", () => {
   it("looks up an authored username with the workspace bot token", async () => {
@@ -139,7 +139,11 @@ describe("Slack Web API client", () => {
           authorization: new Headers(init?.headers).get("authorization"),
           body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
         });
-        return Response.json({ ok: true });
+        return Response.json({
+          ok: true,
+          ts: "1.2",
+          message: { type: "message", ts: "1.2", thread_ts: "1.1", text: "Hi" },
+        });
       },
     });
     await client.sendMessage({
@@ -652,7 +656,16 @@ describe("Slack Web API client", () => {
         if (url.endsWith("/assistant.threads.setStatus")) {
           return Response.json({ ok: false, error: "missing_scope", needed: "assistant:write" });
         }
-        return Response.json({ ok: true });
+        return Response.json({
+          ok: true,
+          ts: "1729999329.000300",
+          message: {
+            type: "message",
+            ts: "1729999329.000300",
+            thread_ts: "1729999327.187299",
+            text: "Pronto",
+          },
+        });
       },
     });
 
@@ -1009,7 +1022,9 @@ describe("Slack Web API client tables", () => {
   const target = { organizationId: "org-1", teamId: "T1", channelId: "C1", threadTs: "1.1" };
 
   it("posts a message with a table as section and table blocks, with the table as text too", async () => {
-    const { client, bodies } = recordingClient([{ ok: true, ts: "2.2" }]);
+    const { client, bodies } = recordingClient([
+      { ok: true, ts: "2.2", message: { thread_ts: "1.1", ts: "2.2" } },
+    ]);
 
     const sent = await client.sendMessage({ ...target, content: report });
 
@@ -1044,7 +1059,7 @@ describe("Slack Web API client tables", () => {
     const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
     const { client, bodies } = recordingClient([
       { ok: false, error: "invalid_blocks" },
-      { ok: true, ts: "3.3" },
+      { ok: true, ts: "3.3", message: { thread_ts: "1.1", ts: "3.3" } },
     ]);
 
     const sent = await client.sendMessage({ ...target, content: report });
@@ -1096,13 +1111,130 @@ describe("Slack Web API client tables", () => {
   });
 });
 
+describe("Slack Web API client thread check", () => {
+  const target = { organizationId: "org-1", teamId: "T1", channelId: "C1", threadTs: "1.1" };
+
+  it("deletes a reply Slack posted outside the thread and fails the call", async () => {
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const client = createSlackBotClient({
+      tokenForWorkspace: () => Promise.resolve("xoxb-secret"),
+      fetch: async (input, init) => {
+        const url = requestUrl(input);
+        requests.push({ url, body: jsonBody(init?.body) });
+        if (url.endsWith("/chat.postMessage")) {
+          return Response.json({
+            ok: true,
+            channel: "C1",
+            ts: "9.9",
+            message: { type: "message", ts: "9.9", text: "Reply text secret", bot_id: "B1" },
+          });
+        }
+        if (url.endsWith("/chat.delete")) return Response.json({ ok: true });
+        return Response.json({ ok: false, error: "unexpected_method" });
+      },
+    });
+
+    await assert.rejects(
+      () => client.sendMessage({ ...target, content: "Reply text secret" }),
+      (error: unknown) => {
+        assert.ok(error instanceof SlackThreadGoneError);
+        assert.match(error.message, /no longer exists/u);
+        assert.match(error.message, /nothing was posted/u);
+        return true;
+      },
+    );
+    assert.deepEqual(requests, [
+      {
+        url: "https://slack.com/api/chat.postMessage",
+        body: { channel: "C1", thread_ts: "1.1", text: "Reply text secret" },
+      },
+      {
+        url: "https://slack.com/api/chat.delete",
+        body: { channel: "C1", ts: "9.9" },
+      },
+    ]);
+    const logged = JSON.stringify(warn.mock.calls);
+    assert.match(logged, /"provider":"slack"/u);
+    assert.match(logged, /"operation":"slack\.message\.thread"/u);
+    assert.match(logged, /"teamId":"T1"/u);
+    assert.match(logged, /"channelId":"C1"/u);
+    assert.match(logged, /"threadTs":"1\.1"/u);
+    assert.equal(logged.includes("Reply text secret"), false);
+    warn.mockRestore();
+  });
+
+  it("deletes a reply Slack put in another thread and fails the call", async () => {
+    vi.spyOn(logger, "warn").mockImplementation(() => {});
+    const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const client = createSlackBotClient({
+      tokenForWorkspace: () => Promise.resolve("xoxb-secret"),
+      fetch: async (input, init) => {
+        const url = requestUrl(input);
+        requests.push({ url, body: jsonBody(init?.body) });
+        if (url.endsWith("/chat.postMessage")) {
+          return Response.json({
+            ok: true,
+            ts: "9.9",
+            message: { ts: "9.9", thread_ts: "2.2" },
+          });
+        }
+        return Response.json({ ok: true });
+      },
+    });
+
+    await assert.rejects(
+      () => client.sendMessage({ ...target, content: "Reply" }),
+      SlackThreadGoneError,
+    );
+    assert.deepEqual(requests[1], {
+      url: "https://slack.com/api/chat.delete",
+      body: { channel: "C1", ts: "9.9" },
+    });
+    vi.restoreAllMocks();
+  });
+
+  it("accepts a reply Slack reports inside the requested thread", async () => {
+    const { client, bodies } = recordingClient([
+      { ok: true, ts: "2.2", message: { ts: "2.2", thread_ts: "1.1" } },
+    ]);
+
+    const sent = await client.sendMessage({ ...target, content: "Hi" });
+
+    assert.equal(sent?.ts, "2.2");
+    assert.deepEqual(bodies, [{ channel: "C1", thread_ts: "1.1", text: "Hi" }]);
+  });
+
+  it("does not check a top-level post", async () => {
+    const { client, bodies } = recordingClient([
+      { ok: true, ts: "4.4", message: { ts: "4.4", text: "Top" } },
+    ]);
+
+    const sent = await client.sendMessage({
+      organizationId: "org-1",
+      teamId: "T1",
+      channelId: "C1",
+      content: "Top",
+    });
+
+    assert.equal(sent?.ts, "4.4");
+    assert.deepEqual(bodies, [{ channel: "C1", text: "Top" }]);
+  });
+});
+
 function recordingClient(answers: readonly Record<string, unknown>[]) {
   const bodies: Record<string, unknown>[] = [];
   const client = createSlackBotClient({
     tokenForWorkspace: () => Promise.resolve("xoxb-secret"),
     fetch: async (_input, init) => {
       bodies.push(jsonBody(init?.body));
-      return Response.json(answers[bodies.length - 1] ?? { ok: true });
+      return Response.json(
+        answers[bodies.length - 1] ?? {
+          ok: true,
+          ts: "1.1",
+          message: { thread_ts: "1.1", ts: "1.1" },
+        },
+      );
     },
   });
   return { client, bodies };

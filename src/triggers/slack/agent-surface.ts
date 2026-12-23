@@ -19,6 +19,7 @@ import {
   type SlackAgentOutcome,
   type SlackAgentOutputType,
 } from "./agent-block.js";
+import { SlackThreadGoneError } from "./client.js";
 import type {
   SlackAgentSessionStatus,
   SlackApiResult,
@@ -671,13 +672,18 @@ async function closeOpenStreams(
     closed = true;
   }
   if (owed !== undefined) {
-    await api.sendMessage({
-      organizationId: target.organizationId,
-      teamId: target.teamId,
-      channelId: target.channelId,
-      threadTs: target.threadTs,
-      content: owed,
-    });
+    try {
+      await api.sendMessage({
+        organizationId: target.organizationId,
+        teamId: target.teamId,
+        channelId: target.channelId,
+        threadTs: target.threadTs,
+        content: owed,
+      });
+    } catch (error) {
+      if (!(error instanceof SlackThreadGoneError)) throw error;
+      reportSlackFailure(error, "slack.agent.close.thread_gone", target);
+    }
   }
   if (!closed || session !== "processing") await setSession(api, target, session);
 }

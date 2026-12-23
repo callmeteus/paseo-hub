@@ -10,11 +10,13 @@ import { buildSlackMessage, isSlackBlocksError } from "./tables.js";
 const SlackApiResponseSchema = z
   .object({ ok: z.boolean(), error: z.string().optional() })
   .passthrough();
+const SlackPostedMessageSchema = z.object({ thread_ts: z.string().optional() }).passthrough();
 const SlackApiResultSchema = SlackApiResponseSchema.extend({
   warning: z.string().optional(),
   channel: z.string().optional(),
   channel_id: z.string().optional(),
   ts: z.string().optional(),
+  message: SlackPostedMessageSchema.optional(),
 });
 const SlackFileSchema = z
   .object({
@@ -110,6 +112,16 @@ export interface SlackApiResult {
   warning?: string | undefined;
   channel?: string | undefined;
   ts?: string | undefined;
+  /** `message.thread_ts` from `chat.postMessage`: the thread root when Slack put it in a thread. */
+  messageThreadTs?: string | undefined;
+}
+
+/** Slack accepted a reply into a thread whose first message no longer exists. */
+export class SlackThreadGoneError extends Error {
+  constructor(message = "The thread's first message no longer exists; nothing was posted.") {
+    super(message);
+    this.name = "SlackThreadGoneError";
+  }
 }
 
 export type SlackAgentSessionStatus = "active" | "processing" | "suspended" | "closed";
@@ -481,6 +493,9 @@ export function createSlackBotClient(options: {
         ? {}
         : { channel: result.channel ?? result.channel_id }),
       ...(result.ts === undefined ? {} : { ts: result.ts }),
+      ...(result.message?.thread_ts === undefined
+        ? {}
+        : { messageThreadTs: result.message.thread_ts }),
     };
   }
 
@@ -976,17 +991,77 @@ export function createSlackBotClient(options: {
   }
 
   /**
+   * A reply to a deleted thread root lands top-level instead of failing. Check the response and
+   * remove the stray message before failing the call.
+   */
+  async function verifyPostedInThread(
+    input: Parameters<SlackBotClient["sendMessage"]>[0],
+    sent: SlackApiResult,
+  ): Promise<void> {
+    if (input.threadTs === undefined || sent.messageThreadTs === input.threadTs) return;
+    if (sent.ts !== undefined) {
+      try {
+        const deleted = await deleteMessage({
+          organizationId: input.organizationId,
+          teamId: input.teamId,
+          channelId: input.channelId,
+          messageTs: sent.ts,
+        });
+        if (!deleted.ok) {
+          logger.warn(
+            {
+              provider: "slack",
+              operation: "slack.message.thread.delete",
+              teamId: input.teamId,
+              channelId: input.channelId,
+              threadTs: input.threadTs,
+              error: deleted.error,
+            },
+            "Slack could not delete a message posted outside the requested thread",
+          );
+        }
+      } catch (error) {
+        logger.warn(
+          {
+            provider: "slack",
+            operation: "slack.message.thread.delete",
+            teamId: input.teamId,
+            channelId: input.channelId,
+            threadTs: input.threadTs,
+            err: error,
+          },
+          "Slack could not delete a message posted outside the requested thread",
+        );
+      }
+    }
+    logger.warn(
+      {
+        provider: "slack",
+        operation: "slack.message.thread",
+        teamId: input.teamId,
+        channelId: input.channelId,
+        threadTs: input.threadTs,
+      },
+      "Slack posted a reply outside the requested thread because its first message no longer exists",
+    );
+    throw new SlackThreadGoneError();
+  }
+
+  /**
    * Posts a message. Without caller blocks, pipe tables in the content become table blocks;
    * when Slack refuses those blocks, the same message posts once more as text only, with the
    * tables drawn as code blocks, so the answer is not lost.
    */
   async function sendMessage(input: Parameters<SlackBotClient["sendMessage"]>[0]) {
-    const post = (body: Record<string, unknown>) =>
-      postAgentJson(input.organizationId, input.teamId, "chat.postMessage", {
+    const post = async (body: Record<string, unknown>) => {
+      const sent = await postAgentJson(input.organizationId, input.teamId, "chat.postMessage", {
         channel: input.channelId,
         thread_ts: input.threadTs,
         ...body,
       });
+      if (input.threadTs !== undefined && sent.ok) await verifyPostedInThread(input, sent);
+      return sent;
+    };
     if (input.blocks !== undefined) {
       return post({ text: toSlackMrkdwn(input.content), blocks: input.blocks });
     }

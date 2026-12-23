@@ -1004,6 +1004,24 @@ describe("execution capability MCP boundary", () => {
     assert.equal(fixture.outbound.length, 2);
   });
 
+  it("tells the agent a timed-out reply delivery has an unknown outcome", async () => {
+    const timeout = new Error("The operation was aborted due to timeout");
+    timeout.name = "TimeoutError";
+    const fixture = await capabilityFixture(async () => {
+      throw timeout;
+    });
+    const response = await fixture.call("tools/call", {
+      name: "reply",
+      arguments: { content: "first" },
+    });
+    const result = ToolTextResultSchema.parse(response.result);
+
+    assert.equal(result.isError, true);
+    const text = result.content.map((item) => item.text).join("\n");
+    assert.match(text, /outcome is unknown/iu);
+    assert.match(text, /(do not|must not) resend/iu);
+  });
+
   it("returns one catalog file and refuses a path outside the catalog", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "hub-load-instruction-"));
     try {
