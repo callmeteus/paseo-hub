@@ -429,7 +429,7 @@ describe("Slack registration", () => {
       configuration: slackConfiguration(),
       fetch: async (_input, init) => {
         requests.push(new Headers(init?.headers).get("authorization") ?? "");
-        return Response.json({ ok: true });
+        return slackPostMessageResponse(init);
       },
     });
     const reply = registration.outputs[0]?.execute;
@@ -576,6 +576,19 @@ describe("Slack registration", () => {
   });
 });
 
+function slackPostMessageResponse(init?: RequestInit): Response {
+  const body = z
+    .object({ channel: z.string().optional(), thread_ts: z.string().optional() })
+    .parse(typeof init?.body === "string" ? JSON.parse(init.body) : {});
+  const ts = "1700000002.000200";
+  return Response.json({
+    ok: true,
+    channel: body.channel,
+    ts,
+    ...(body.thread_ts === undefined ? {} : { message: { ts, thread_ts: body.thread_ts } }),
+  });
+}
+
 function slackReplyContext() {
   return {
     provider: "slack" as const,
@@ -609,7 +622,7 @@ function slackReplyRegistration(scopes: readonly string[], requests: string[]) {
     configuration: slackConfiguration(),
     fetch: async (_input, init) => {
       requests.push(new Headers(init?.headers).get("authorization") ?? "");
-      return Response.json({ ok: true });
+      return slackPostMessageResponse(init);
     },
   });
 }
