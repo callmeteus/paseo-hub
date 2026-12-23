@@ -1164,8 +1164,7 @@ describe("Slack Web API client thread check", () => {
     warn.mockRestore();
   });
 
-  it("deletes a reply Slack put in another thread and fails the call", async () => {
-    vi.spyOn(logger, "warn").mockImplementation(() => {});
+  it("keeps a reply normalized to the root thread", async () => {
     const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
     const client = createSlackBotClient({
       tokenForWorkspace: () => Promise.resolve("xoxb-secret"),
@@ -1183,15 +1182,15 @@ describe("Slack Web API client thread check", () => {
       },
     });
 
-    await assert.rejects(
-      () => client.sendMessage({ ...target, content: "Reply" }),
-      SlackThreadGoneError,
-    );
-    assert.deepEqual(requests[1], {
-      url: "https://slack.com/api/chat.delete",
-      body: { channel: "C1", ts: "9.9" },
-    });
-    vi.restoreAllMocks();
+    const sent = await client.sendMessage({ ...target, content: "Reply" });
+
+    assert.equal(sent?.ts, "9.9");
+    assert.deepEqual(requests, [
+      {
+        url: "https://slack.com/api/chat.postMessage",
+        body: { channel: "C1", thread_ts: "1.1", text: "Reply" },
+      },
+    ]);
   });
 
   it("accepts a reply Slack reports inside the requested thread", async () => {

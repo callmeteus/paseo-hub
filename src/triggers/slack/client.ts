@@ -998,7 +998,10 @@ export function createSlackBotClient(options: {
     input: Parameters<SlackBotClient["sendMessage"]>[0],
     sent: SlackApiResult,
   ): Promise<void> {
-    if (input.threadTs === undefined || sent.messageThreadTs === input.threadTs) return;
+    // A reply to a thread reply lands under the root, so Slack reports the root as
+    // `thread_ts`. Any present `thread_ts` means the message is in a thread; only an absent
+    // one means it landed top-level because the requested thread is gone.
+    if (input.threadTs === undefined || sent.messageThreadTs !== undefined) return;
     if (sent.ts !== undefined) {
       try {
         const deleted = await deleteMessage({
