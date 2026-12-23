@@ -35,12 +35,14 @@ Each accepted runnable match has one of three outcomes:
   as usual.
 - `start`: this event reaches `threshold` events in `window`. The run starts and
   is marked as the burst run.
-- `suppressed`: the burst is active and this event arrived within `quiet` of the
-  previous matching event. No run is created, and `quiet` is measured from this
-  event.
+- `suppressed`: the burst is active and this event does not start a new burst
+  run. No run is created, and `quiet` is measured from this event.
 
 A burst ends after more than `quiet` passes with no matching event. The next
-event starts a fresh window. Rejected invocations and interrupt-only matches are
+event starts a fresh window. The sliding window keeps counting events during a
+burst: if a wave reaches `threshold` events in `window` at least `quiet` after
+the burst started, that event is `start` for a new burst run and the rest of
+the wave is suppressed. Rejected invocations and interrupt-only matches are
 not counted and not gated. A trigger without `burst` starts one run per event.
 
 The burst run carries `paseo.burst`:

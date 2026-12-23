@@ -18,6 +18,7 @@ export type BurstDecision =
 interface BurstState {
   timestamps: number[];
   burstLastEventAt: number | null;
+  burstStartedAt: number | null;
 }
 
 /**
@@ -35,24 +36,36 @@ export class BurstGate {
     const now = this.now().getTime();
     let state = this.states.get(key);
     if (state === undefined) {
-      state = { timestamps: [], burstLastEventAt: null };
+      state = { timestamps: [], burstLastEventAt: null, burstStartedAt: null };
       this.states.set(key, state);
     }
-    if (state.burstLastEventAt !== null) {
-      if (now - state.burstLastEventAt <= config.quietMs) {
-        state.burstLastEventAt = now;
-        return { kind: "suppressed" };
-      }
+    if (state.burstLastEventAt !== null && now - state.burstLastEventAt > config.quietMs) {
       state.burstLastEventAt = null;
+      state.burstStartedAt = null;
       state.timestamps = [];
     }
     const cutoff = now - config.windowMs;
     state.timestamps = state.timestamps.filter((timestamp) => timestamp >= cutoff);
     state.timestamps.push(now);
-    if (state.timestamps.length < config.threshold) return { kind: "normal" };
+    if (state.burstLastEventAt === null) {
+      if (state.timestamps.length < config.threshold) return { kind: "normal" };
+      return this.startBurst(state, now);
+    }
+    state.burstLastEventAt = now;
+    if (
+      state.timestamps.length >= config.threshold &&
+      now - state.burstStartedAt! >= config.quietMs
+    ) {
+      return this.startBurst(state, now);
+    }
+    return { kind: "suppressed" };
+  }
+
+  private startBurst(state: BurstState, now: number): BurstDecision {
     const events = state.timestamps.length;
     const since = new Date(state.timestamps[0]!).toISOString();
     state.timestamps = [];
+    state.burstStartedAt = now;
     state.burstLastEventAt = now;
     return { kind: "start", burst: { events, since } };
   }

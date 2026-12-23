@@ -73,6 +73,70 @@ describe("burst gate", () => {
     assert.deepEqual(gate.decide("org:alert", config), { kind: "normal" });
   });
 
+  it("starts another burst run for a new wave once quiet has passed since the burst start", () => {
+    const time = clock("2026-12-23T04:46:20.000Z");
+    const gate = new BurstGate(time.now);
+    const storm: BurstConfig = { threshold: 5, windowMs: 120_000, quietMs: 900_000 };
+    const decide = () => gate.decide("org:alert", storm);
+
+    for (let index = 0; index < 4; index += 1) {
+      assert.deepEqual(decide(), { kind: "normal" });
+      time.advance(10_000);
+    }
+    assert.deepEqual(decide(), {
+      kind: "start",
+      burst: { events: 5, since: "2026-12-23T04:46:20.000Z" },
+    });
+
+    time.advance(6 * 60_000); // 04:53:00
+    assert.deepEqual(decide(), { kind: "suppressed" });
+
+    time.advance(9 * 60_000); // 05:02:00
+    for (let index = 0; index < 20; index += 1) {
+      if (index === 4) {
+        assert.deepEqual(decide(), {
+          kind: "start",
+          burst: { events: 5, since: "2026-12-23T05:02:00.000Z" },
+        });
+      } else {
+        assert.deepEqual(decide(), { kind: "suppressed" });
+      }
+      time.advance(5_000);
+    }
+
+    time.advance(11 * 60_000 + 20_000); // 05:15:00
+    assert.deepEqual(decide(), { kind: "suppressed" });
+
+    time.advance(7 * 60_000); // 05:22:00
+    for (let index = 0; index < 20; index += 1) {
+      if (index === 4) {
+        assert.deepEqual(decide(), {
+          kind: "start",
+          burst: { events: 5, since: "2026-12-23T05:22:00.000Z" },
+        });
+      } else {
+        assert.deepEqual(decide(), { kind: "suppressed" });
+      }
+      time.advance(5_000);
+    }
+  });
+
+  it("keeps a wave suppressed when it arrives less than quiet after the burst start", () => {
+    const time = clock();
+    const gate = new BurstGate(time.now);
+    const storm: BurstConfig = { threshold: 5, windowMs: 120_000, quietMs: 900_000 };
+
+    for (let index = 0; index < 4; index += 1) {
+      assert.deepEqual(gate.decide("org:alert", storm), { kind: "normal" });
+    }
+    assert.equal(gate.decide("org:alert", storm).kind, "start");
+
+    time.advance(10 * 60_000);
+    for (let index = 0; index < 20; index += 1) {
+      assert.deepEqual(gate.decide("org:alert", storm), { kind: "suppressed" });
+    }
+  });
+
   it("keeps separate keys independent", () => {
     const time = clock();
     const gate = new BurstGate(time.now);
