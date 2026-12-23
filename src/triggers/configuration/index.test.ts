@@ -150,6 +150,70 @@ describe("self-contained trigger documents", () => {
     );
   });
 
+  it("compiles a notice with new_thread and rejects the key on other reactions", () => {
+    const document = [
+      "name: storm-announce",
+      "enabled: true",
+      "on:",
+      "  slack.message:",
+      "    connection: alerts-slack",
+      "    filters:",
+      '      from_users: ["*"]',
+      "run:",
+      "  target:",
+      "    daemon: runner",
+      "    cwd: /workspace",
+      "  reactions:",
+      "    - id: announce",
+      "      notice:",
+      '        text: "Storm: ${{ paseo.prompt }}"',
+      "        new_thread: true",
+      "",
+    ].join("\n");
+    const compiled = compileTriggerDocument(document);
+    const authored = compiled.authored.run;
+    assert.ok("reactions" in authored);
+    const notice = authored.reactions[0];
+    assert.ok(notice !== undefined && "notice" in notice);
+    assert.deepEqual(notice.notice, {
+      text: "Storm: ${{ paseo.prompt }}",
+      new_thread: true,
+    });
+    assert.deepEqual(compiled.events[0]?.steps[0]?.notice, {
+      text: "Storm: ${{ paseo.prompt }}",
+      newThread: true,
+    });
+    const stored = parseCompiledHubConfig({
+      environments: [compiled.environment],
+      triggers: compiled.events,
+    });
+    assert.deepEqual(stored.triggers[0]?.steps[0]?.notice, {
+      text: "Storm: ${{ paseo.prompt }}",
+      newThread: true,
+    });
+
+    assert.throws(
+      () =>
+        compileTriggerDocument(
+          document.replace(
+            "    - id: announce",
+            "    - id: wait\n      wait:\n        for: 1m\n        new_thread: true\n    - id: announce",
+          ),
+        ),
+      (error: unknown) => reportsIssue(error, "run.reactions.0", /Invalid input/u),
+    );
+    assert.throws(
+      () =>
+        compileTriggerDocument(
+          document.replace(
+            "        new_thread: true",
+            "        new_thread: true\n        extra: true",
+          ),
+        ),
+      (error: unknown) => reportsIssue(error, "run.reactions.0", /Invalid input/u),
+    );
+  });
+
   it("compiles a reaction step that runs without an agent", () => {
     const document = [
       "name: card-stage",

@@ -59,6 +59,11 @@ import {
   SLACK_POST_OUTPUT_TYPE,
   slackPostTool,
 } from "../../triggers/slack/post.js";
+import {
+  createSlackNoticeNewThreadExecutor,
+  noticeNewThreadOutputTool,
+  SLACK_NOTICE_NEW_THREAD_OUTPUT_TYPE,
+} from "../../triggers/slack/notice-new-thread.js";
 import { outputContextProvider, replyOutputTool } from "../../execution-capabilities/outputs.js";
 import {
   createSlackEventSource,
@@ -90,6 +95,7 @@ export const SLACK_OUTPUT_TYPES: readonly string[] = [
   "slack.reply",
   "slack.react",
   SLACK_OUTCOME_REACTION_OUTPUT_TYPE,
+  SLACK_NOTICE_NEW_THREAD_OUTPUT_TYPE,
   SLACK_READ_MESSAGES_OUTPUT_TYPE,
   SLACK_POST_OUTPUT_TYPE,
   ...SLACK_AGENT_OUTPUT_TYPES,
@@ -379,6 +385,14 @@ export function createSlackRegistration(
         tool: outcomeReactionOutputTool,
         available: outputContextProvider("slack"),
         execute: createSlackOutcomeReactionExecutor({ client: bot }),
+      },
+      {
+        // Hub calls this itself for a workflow notice with new_thread. No trigger grants it,
+        // so the model never sees the tool.
+        type: SLACK_NOTICE_NEW_THREAD_OUTPUT_TYPE,
+        tool: noticeNewThreadOutputTool,
+        available: outputContextProvider("slack"),
+        execute: createSlackNoticeNewThreadExecutor({ client: bot }),
       },
       {
         type: SLACK_READ_MESSAGES_OUTPUT_TYPE,

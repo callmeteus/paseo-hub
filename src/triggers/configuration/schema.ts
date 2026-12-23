@@ -400,6 +400,8 @@ export const NoticeReactionSchema = z
     notice: z
       .object({
         text: z.string().min(1),
+        /** Post as a new top-level Slack message and move the rest of the run into its thread. */
+        new_thread: z.boolean().optional(),
       })
       .strict(),
   })

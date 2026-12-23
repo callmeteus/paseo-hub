@@ -38,6 +38,7 @@ import type {
 import type { TriggerProviderFactory, TriggerProviderResources } from "./providers/registration.js";
 import type { TriggerHandler, TriggerProvider, TriggerSource } from "./triggers/index.js";
 import { setSlackAgentSessionStopHandler } from "./triggers/slack/agent-surface.js";
+import { SLACK_NOTICE_NEW_THREAD_OUTPUT_TYPE } from "./triggers/slack/notice-new-thread.js";
 import { slackExecutionTargetsSession } from "./triggers/slack/session-target.js";
 import {
   createManualTriggerSource,
@@ -264,13 +265,30 @@ export function createHubApplication(options: HubRuntimeOptions): HubApplication
               intent.outputContext,
             ),
         }),
-    postSlackMessage: async (outputContext: unknown, content: string) => {
+    postSlackMessage: async (
+      outputContext: unknown,
+      content: string,
+      noticeOptions?: { newThread?: boolean },
+    ) => {
+      if (noticeOptions?.newThread === true) {
+        const ts = await outputRegistry.execute({
+          agentExecutionId: "workflow-notice",
+          toolType: SLACK_NOTICE_NEW_THREAD_OUTPUT_TYPE,
+          args: { content },
+          outputContext,
+        });
+        if (typeof ts !== "string" || ts.length === 0) {
+          throw new Error("Slack did not return the new thread message ts");
+        }
+        return ts;
+      }
       await outputRegistry.execute({
         agentExecutionId: "workflow-notice",
         toolType: "slack.reply",
         args: { content },
         outputContext,
       });
+      return undefined;
     },
     reactSlackMessage: async (
       outputContext: unknown,

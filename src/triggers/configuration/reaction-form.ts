@@ -93,11 +93,12 @@ export namespace ReactionFlow {
     headers: string;
   }
 
-  /** A note stored on the run. It does not send a message. */
+  /** A Slack notice. `newThread` posts a new top-level message and moves the run there. */
   export interface Notice {
     type: "notice";
     id: string;
     text: string;
+    newThread?: boolean;
   }
 
   export type Reaction = Agent | Wait | Condition | Env | Http | Notice;
@@ -380,6 +381,9 @@ function projectPlainReaction(
         type: "notice",
         id: reaction.id ?? nextId("notice", existing),
         text: reaction.notice.text,
+        ...(reaction.notice.new_thread === undefined
+          ? {}
+          : { newThread: reaction.notice.new_thread }),
       },
     };
   }
@@ -750,7 +754,13 @@ function yamlReaction(
   }
   if (reaction.type === "http") return yamlHttp(reaction);
   if (reaction.type === "notice") {
-    return { id: reaction.id, notice: { text: reaction.text } };
+    return {
+      id: reaction.id,
+      notice: {
+        text: reaction.text,
+        ...(reaction.newThread === undefined ? {} : { new_thread: reaction.newThread }),
+      },
+    };
   }
   if (reaction.type === "if") {
     const elseReactions = ReactionFlow.toYaml(reaction.else, shared);
@@ -932,7 +942,12 @@ function applyPlainPatch(reaction: ReactionFlow.Reaction, patch: object): Reacti
   if (reaction.type === "http") return patchHttp(reaction, patch);
   if (reaction.type === "notice") {
     const text = readPatchString(patch, "text");
-    return text === undefined ? reaction : { ...reaction, text };
+    const newThread = ownValue(patch, "newThread");
+    return {
+      ...reaction,
+      ...(text === undefined ? {} : { text }),
+      ...(typeof newThread === "boolean" ? { newThread } : {}),
+    };
   }
   return reaction;
 }

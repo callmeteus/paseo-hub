@@ -972,13 +972,23 @@ export function createSlackTriggerProvider(options: {
       }
       const target = slackAgentTarget(context, outputContext);
       if (target === undefined) {
-        await publishAssistantStatus(options.client, context, ASSISTANT_RUNNING_STATUS);
+        await publishAssistantStatus(
+          options.client,
+          context,
+          ASSISTANT_RUNNING_STATUS,
+          outputContext,
+        );
         return;
       }
       try {
         const outcome = await beginSlackAgentRun(options.client, target);
         if (outcome === "fallback") {
-          await publishAssistantStatus(options.client, context, ASSISTANT_RUNNING_STATUS);
+          await publishAssistantStatus(
+            options.client,
+            context,
+            ASSISTANT_RUNNING_STATUS,
+            outputContext,
+          );
         }
       } catch (error) {
         reportFailure(
@@ -1024,7 +1034,7 @@ export function createSlackTriggerProvider(options: {
         meta?.executionId !== undefined &&
         !slackRunReplied(meta.executionId)
       ) {
-        await failWithNotice(options.client, context.target, {
+        await failWithNotice(options.client, outputContext ?? context.target, {
           summary: catalogMessage(context.target.locale, "failure.noAnswer"),
           details: "",
         });
@@ -1070,7 +1080,7 @@ export function createSlackTriggerProvider(options: {
       // A run that already answered and then lost its session ended well enough for the
       // person: a second "I stopped" would only contradict the answer above it.
       if (card === undefined || (reason === "agent_interrupted" && answered)) return null;
-      await failWithNotice(options.client, context.target, card);
+      await failWithNotice(options.client, outputContext ?? context.target, card);
       return null;
     },
     async checkReplyGuard({ execution }) {
@@ -1420,17 +1430,15 @@ async function applyLifecycleReactions(
   phase: "start" | "finish" | "failure" | "silent",
   reactionState: TriggerProviderReactionState | undefined,
 ): Promise<void> {
+  const target = outputContext ?? context.target;
   const block = outputContext?.slackAgent ?? context.target.slackAgent;
   const reactions = block?.lifecycle_reactions;
   if (reactions === undefined) return;
-  const message = context.event.slack.trigger_message;
-  const timestamps = new Set([message.ts]);
-  const threadTs = message.thread?.ts;
-  if (threadTs !== undefined && threadTs !== message.ts) timestamps.add(threadTs);
+  const timestamps = new Set([target.threadTs, target.messageTs]);
   const base = {
-    organizationId: context.target.organizationId,
-    teamId: context.target.teamId,
-    channelId: message.channel.id,
+    organizationId: target.organizationId,
+    teamId: target.teamId,
+    channelId: target.channelId,
   };
   if (phase === "start") {
     if (reactions.on_start === undefined) return;
@@ -1503,7 +1511,7 @@ async function finishSlackAgentLifecycle(
       : undefined;
   const target = slackAgentTarget(context, outputContext) ?? openBook;
   if (target === undefined || slackAgentRunFellBack(target)) {
-    await publishAssistantStatus(client, context, "");
+    await publishAssistantStatus(client, context, "", outputContext);
     return;
   }
   try {
@@ -1514,7 +1522,7 @@ async function finishSlackAgentLifecycle(
       { operation: "slack.agent.session.finish", component: "triggers", provider: "slack" },
       { diagnostic: { teamId: target.teamId, channelId: target.channelId } },
     );
-    if (kind === "failure") await publishAssistantStatus(client, context, "");
+    if (kind === "failure") await publishAssistantStatus(client, context, "", outputContext);
   }
 }
 
@@ -1526,22 +1534,24 @@ async function publishAssistantStatus(
   client: SlackBotClient,
   context: SlackTriggerContext,
   status: string,
+  outputContext?: SlackOutputContext,
 ): Promise<void> {
   if (context.event.slack.assistant_thread !== true) return;
   if (client.setAssistantStatus === undefined) return;
+  const target = outputContext ?? context.target;
   try {
     await client.setAssistantStatus({
-      organizationId: context.target.organizationId,
-      teamId: context.target.teamId,
-      channelId: context.target.channelId,
-      threadTs: context.target.threadTs,
+      organizationId: target.organizationId,
+      teamId: target.teamId,
+      channelId: target.channelId,
+      threadTs: target.threadTs,
       status,
     });
   } catch (error) {
     reportFailure(
       error,
       { operation: "slack.assistant.status", component: "triggers", provider: "slack" },
-      { diagnostic: { teamId: context.target.teamId, channelId: context.target.channelId } },
+      { diagnostic: { teamId: target.teamId, channelId: target.channelId } },
     );
   }
 }

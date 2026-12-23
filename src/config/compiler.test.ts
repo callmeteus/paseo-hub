@@ -925,6 +925,29 @@ describe("workflow compiler", () => {
     );
   });
 
+  it("compiles a notice that opens a new thread and rejects the key elsewhere", () => {
+    const authored = configuration();
+    Reflect.set(authored.triggers[0]!, "steps", [
+      { id: "announce", notice: { text: "Storm", new_thread: true } },
+    ]);
+    const compiled = compileHubConfig(authored);
+    assert.deepEqual(compiled.triggers[0]?.steps[0]?.notice, {
+      text: "Storm",
+      newThread: true,
+    });
+    assert.deepEqual(parseCompiledHubConfig(compiled), compiled);
+
+    const onAgent = configuration();
+    Reflect.set(onAgent.triggers[0]!.steps[0]!, "new_thread", true);
+    assert.throws(() => compileHubConfig(onAgent), /unrecognized key/iu);
+
+    const unknownNoticeKey = configuration();
+    Reflect.set(unknownNoticeKey.triggers[0]!, "steps", [
+      { id: "announce", notice: { text: "Storm", new_thread: true, extra: true } },
+    ]);
+    assert.throws(() => compileHubConfig(unknownNoticeKey), /unrecognized key/iu);
+  });
+
   it("rejects a text filter the event does not read", () => {
     assert.throws(
       () => compileHubConfig(withFilters("github.issue_comment", { contains_any: ["review"] })),

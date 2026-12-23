@@ -1989,6 +1989,22 @@ class MemoryDatabase implements Database {
     return updated;
   }
 
+  async updateTriggerRunOutputContext(
+    triggerRunId: string,
+    outputContext: unknown,
+    conversation: import("../triggers/continuation.js").Conversation | null,
+  ): Promise<TriggerRunRecord> {
+    const run = this.triggerRuns.get(triggerRunId);
+    if (run === undefined) throw new Error(`trigger run not found: ${triggerRunId}`);
+    const updated = {
+      ...run,
+      outputContext: freezeEvidence(outputContext),
+      conversation: conversation === null ? null : freezeEvidence(structuredClone(conversation)),
+    } as TriggerRunRecord;
+    this.triggerRuns.set(triggerRunId, updated);
+    return updated;
+  }
+
   async listProjectActivityRuns(
     projectId: string,
     limit: number,

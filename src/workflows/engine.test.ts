@@ -194,6 +194,149 @@ describe("durable multi-step workflow engine", () => {
     assert.equal(slackAgentOutputAvailable(execution.outputContext), true);
   });
 
+  it("posts a notice in a new thread and moves the run's agent there", async () => {
+    const fixture = await workflowFixture({
+      compiledConfiguration: noticeNewThreadConfiguration({ newThread: true }),
+    });
+    const posts: Array<{ outputContext: unknown; content: string; newThread?: boolean }> = [];
+    const intents: LaunchMachineIntent[] = [];
+    const provider = slackProvider(fixture);
+    const { handler, engine } = createDurableWorkflowHandler({
+      database: fixture.database,
+      entitlements: fixture.entitlements,
+      providers: [provider],
+      postSlackMessage: async (outputContext, content, options) => {
+        posts.push({
+          outputContext,
+          content,
+          ...(options?.newThread === undefined ? {} : { newThread: options.newThread }),
+        });
+        return options?.newThread === true ? "1700000001.000500" : undefined;
+      },
+      dispatchLaunchMachineIntent: async (intent) => {
+        intents.push(intent);
+        const execution = await fixture.database.findAgentExecutionByWorkflowStepRunId(
+          intent.workflowStepRunId!,
+        );
+        assert.ok(execution);
+        return { execution };
+      },
+    });
+
+    await handler(fixture.trigger("seven alerts"));
+    await engine.processAvailable();
+
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0]?.content, "Storm: seven alerts");
+    assert.equal(posts[0]?.newThread, true);
+    assert.equal(readRecord(posts[0]?.outputContext)["channelId"], "channel-1");
+    assert.equal(intents.length, 1);
+    assert.equal(readRecord(intents[0]?.outputContext)["threadTs"], "1700000001.000500");
+    assert.equal(readRecord(intents[0]?.outputContext)["messageTs"], "1700000001.000500");
+    assert.equal(
+      readRecord(readRecord(intents[0]?.outputContext)["slackAgent"])["display"],
+      "timeline",
+    );
+    const run = (
+      await fixture.database.findTriggerRunsByProviderEventReceiptId(fixture.providerEventReceiptId)
+    )[0]!;
+    assert.equal(readRecord(run.outputContext)["threadTs"], "1700000001.000500");
+    assert.equal(readRecord(run.outputContext)["messageTs"], "1700000001.000500");
+    assert.equal(
+      run.conversation?.key,
+      JSON.stringify(["slack", "team-1", "channel-1", "1700000001.000500"]),
+    );
+  });
+
+  it("keeps a notice without new_thread in the triggering thread", async () => {
+    const fixture = await workflowFixture({
+      compiledConfiguration: noticeNewThreadConfiguration({ newThread: false }),
+    });
+    const posts: Array<{ outputContext: unknown; content: string; newThread?: boolean }> = [];
+    const intents: LaunchMachineIntent[] = [];
+    const provider = slackProvider(fixture);
+    const { handler, engine } = createDurableWorkflowHandler({
+      database: fixture.database,
+      entitlements: fixture.entitlements,
+      providers: [provider],
+      postSlackMessage: async (outputContext, content, options) => {
+        posts.push({
+          outputContext,
+          content,
+          ...(options?.newThread === undefined ? {} : { newThread: options.newThread }),
+        });
+        return undefined;
+      },
+      dispatchLaunchMachineIntent: async (intent) => {
+        intents.push(intent);
+        const execution = await fixture.database.findAgentExecutionByWorkflowStepRunId(
+          intent.workflowStepRunId!,
+        );
+        assert.ok(execution);
+        return { execution };
+      },
+    });
+
+    await handler(fixture.trigger("seven alerts"));
+    await engine.processAvailable();
+
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0]?.content, "Storm: seven alerts");
+    assert.equal(posts[0]?.newThread, undefined);
+    assert.equal(readRecord(posts[0]?.outputContext)["threadTs"], "1700000000.000100");
+    assert.equal(intents.length, 1);
+    assert.equal(readRecord(intents[0]?.outputContext)["threadTs"], "1700000000.000100");
+    assert.equal(readRecord(intents[0]?.outputContext)["messageTs"], "1700000000.000200");
+    const run = (
+      await fixture.database.findTriggerRunsByProviderEventReceiptId(fixture.providerEventReceiptId)
+    )[0]!;
+    assert.equal(readRecord(run.outputContext)["threadTs"], "1700000000.000100");
+    assert.equal(
+      run.conversation?.key,
+      JSON.stringify(["slack", "team-1", "channel-1", "1700000000.000100"]),
+    );
+  });
+
+  it("fails a new_thread notice on a non-Slack run with a clear reason", async () => {
+    const fixture = await workflowFixture({
+      rawConfiguration: {
+        environments: [{ name: "runner", kind: "daemon", daemon: "runner", cwd: "/workspace" }],
+        triggers: [
+          {
+            name: "manual-notice",
+            on: "manual.run",
+            max_runtime: "1h",
+            steps: [
+              {
+                id: "announce",
+                notice: { text: "Hello", new_thread: true },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const posts: unknown[] = [];
+    const { handler, engine } = createDurableWorkflowHandler({
+      database: fixture.database,
+      entitlements: fixture.entitlements,
+      providers: [providerMatch(fixture.configuration, fixture.revisionId)],
+      postSlackMessage: async (outputContext) => {
+        posts.push(outputContext);
+      },
+    });
+
+    await handler(fixture.trigger("hello"));
+    await engine.processAvailable();
+
+    assert.equal(posts.length, 0);
+    const run = (
+      await fixture.database.findTriggerRunsByProviderEventReceiptId(fixture.providerEventReceiptId)
+    )[0]!;
+    assert.equal(run.status, "failed");
+    assert.match(run.failureReason ?? "", /Slack/u);
+  });
+
   it("materializes ambient context only for the step that authors paseo.context", async () => {
     const fixture = await workflowFixture({ rawConfiguration: contextOptInConfiguration() });
     const prompts: string[] = [];
@@ -2739,6 +2882,78 @@ function surfaceBehindConditionConfiguration(): CompiledHubConfig {
     ].join("\n"),
   );
   return { environments: [compiled.environment], triggers: compiled.events };
+}
+
+function noticeNewThreadConfiguration(options: { newThread: boolean }): CompiledHubConfig {
+  const compiled = compileTriggerDocument(
+    [
+      "name: storm-alerts",
+      '"on":',
+      "  slack.message:",
+      "    connection: slack-1",
+      "    filters:",
+      "      from_users:",
+      '        - "*"',
+      "run:",
+      "  target:",
+      "    daemon: runner",
+      "    cwd: /workspace",
+      "  reactions:",
+      "    - id: announce",
+      "      notice:",
+      '        text: "Storm: ${{ paseo.prompt }}"',
+      ...(options.newThread ? ["        new_thread: true"] : []),
+      "    - id: investigate",
+      "      agent:",
+      "        provider: codex",
+      "      continuation:",
+      "        mode: new",
+      "      max_runtime: 10m",
+      "      idle_timeout: 1m",
+      "      slack_agent:",
+      "        display: timeline",
+      "      prompt: |",
+      "        Investigate the storm.",
+      "",
+    ].join("\n"),
+  );
+  return { environments: [compiled.environment], triggers: compiled.events };
+}
+
+function slackProvider(fixture: Fixture) {
+  const baseProvider = providerMatch(fixture.configuration, fixture.revisionId);
+  return {
+    ...baseProvider,
+    name: "slack",
+    async match(event) {
+      const [match] = await baseProvider.match(event);
+      assert.ok(match);
+      return [
+        {
+          ...match,
+          triggerContext: { provider: "slack" },
+          outputContext: {
+            provider: "slack",
+            organizationId: "org-1",
+            teamId: "team-1",
+            channelId: "channel-1",
+            threadTs: "1700000000.000100",
+            messageTs: "1700000000.000200",
+            slackAgent: { display: "timeline" },
+          },
+          conversation: {
+            key: JSON.stringify(["slack", "team-1", "channel-1", "1700000000.000100"]),
+            label: "Slack thread",
+          },
+        },
+      ];
+    },
+  } satisfies import("../triggers/index.js").TriggerProvider;
+}
+
+function readRecord(value: unknown): Record<string, unknown> {
+  assert.ok(isRecord(value));
+  return value;
 }
 
 function contextOptInConfiguration(): Record<string, unknown> {

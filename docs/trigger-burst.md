@@ -93,3 +93,54 @@ run:
 
 When every runnable match of an event is suppressed, the provider receipt is
 marked dropped with reason `burst_suppressed`.
+
+## Announce the storm in a new thread
+
+A notice step or reaction accepts `new_thread: true`. It posts the rendered text
+as a new top-level message in the same Slack channel and team as the run, then
+moves the run into that message's thread. Every later step — agent replies, the
+`slack_agent` card with its progress and stop button, lifecycle reactions,
+notices, and failure or terminal notices — reads the moved context.
+
+```yaml
+name: alerts
+on:
+  slack.message:
+    connection: alerts-slack
+    filters:
+      channels: [alerts]
+      from_users: ["*"]
+burst:
+  threshold: 5
+  window: 2m
+  quiet: 10m
+run:
+  target:
+    daemon: office
+    cwd: /workspace
+  guardrails:
+    - id: slack.same_channel
+  reactions:
+    - if:
+        condition: ${{ paseo.burst }}
+        then:
+          - id: announce
+            notice:
+              text: "Storm: ${{ paseo.burst.events }} alerts since ${{ paseo.burst.since }}"
+              new_thread: true
+          - id: investigate
+            agent:
+              provider: codex
+              mode: agent
+            slack_agent:
+              display: timeline
+            prompt: |
+              Summarize the alert storm and investigate the services affected.
+```
+
+The destination is fixed to the run's own Slack channel and team; there is no
+channel option. `new_thread: true` on a non-Slack run fails that step.
+`slack.same_channel` still allows the new thread because it stays in the same
+channel. Do not pair `new_thread` with `slack.same_thread`: that rail compares
+the destination against the thread of the triggering message, not the new
+thread the run moved into, and would refuse later replies there.

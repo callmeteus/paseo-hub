@@ -245,17 +245,26 @@ function PlainReactionFields({
   }
   if (reaction.type === "notice") {
     return (
-      <FormField
-        id={`reaction-${reaction.id}-text`}
-        label="Notice"
-        description="Stored on the run. It does not send a message."
-        kind="multiline"
-        name={`reaction-${reaction.id}-text`}
-        value={reaction.text}
-        onChange={(text) => onChange({ text })}
-        required
-        {...flowError(errors, reaction.id, "text")}
-      />
+      <div className="grid gap-4">
+        <FormField
+          id={`reaction-${reaction.id}-text`}
+          label="Notice"
+          description="Posts a message on Slack when the run reaches this step."
+          kind="multiline"
+          name={`reaction-${reaction.id}-text`}
+          value={reaction.text}
+          onChange={(text) => onChange({ text })}
+          required
+          {...flowError(errors, reaction.id, "text")}
+        />
+        <CheckboxField
+          id={`reaction-${reaction.id}-new-thread`}
+          label="Open a new thread"
+          description="Posts a new top-level message in the same Slack channel and moves the rest of the run into its thread."
+          checked={reaction.newThread === true}
+          onChange={(newThread) => onChange({ newThread })}
+        />
+      </div>
     );
   }
   return (

@@ -368,6 +368,7 @@ const NoticeStepSchema = z
     notice: z
       .object({
         text: z.string().min(1),
+        new_thread: z.boolean().optional(),
       })
       .strict(),
     if: z.string().min(1).optional(),
@@ -576,7 +577,7 @@ export interface CompiledStep {
       }
     | undefined;
   /** Set when Hub posts the text itself. */
-  notice?: { text: string } | undefined;
+  notice?: { text: string; newThread?: boolean | undefined } | undefined;
   /** Set when Hub applies one outcome reaction itself. */
   react?:
     | {
@@ -826,6 +827,7 @@ const CompiledStepSchema: z.ZodType<CompiledStep> = z
     notice: z
       .object({
         text: z.string().min(1),
+        newThread: z.boolean().optional(),
       })
       .strict()
       .optional(),
@@ -1132,7 +1134,13 @@ function compilePassiveStep(
       },
     };
   }
-  return { ...passive, notice: { text: step.notice.text } };
+  return {
+    ...passive,
+    notice: {
+      text: step.notice.text,
+      ...(step.notice.new_thread === undefined ? {} : { newThread: step.notice.new_thread }),
+    },
+  };
 }
 
 function validateStepOutputReference(

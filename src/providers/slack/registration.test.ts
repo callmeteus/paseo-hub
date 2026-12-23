@@ -58,6 +58,7 @@ describe("Slack registration", () => {
         "slack.reply",
         "slack.react",
         "slack.outcome_reaction",
+        "slack.notice_new_thread",
         "slack.read_messages",
         "slack.post",
         "slack.agent.stage",

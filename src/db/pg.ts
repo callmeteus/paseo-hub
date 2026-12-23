@@ -2140,6 +2140,21 @@ class PgDatabase implements Database {
     return toTriggerRunRecord(row);
   }
 
+  async updateTriggerRunOutputContext(
+    triggerRunId: string,
+    outputContext: unknown,
+    conversation: import("../triggers/continuation.js").Conversation | null,
+  ): Promise<TriggerRunRecord> {
+    const rows = await query<TriggerRunRow>(
+      this.pool,
+      `update trigger_runs set output_context = $2, conversation = $3 where id = $1 returning *`,
+      [triggerRunId, outputContext, conversation],
+    );
+    const row = rows.rows[0];
+    if (row === undefined) throw new Error(`trigger run not found: ${triggerRunId}`);
+    return toTriggerRunRecord(row);
+  }
+
   async listProjectActivityRuns(
     projectId: string,
     limit: number,

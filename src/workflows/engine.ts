@@ -6,7 +6,7 @@ import {
 import { outputContextForSlackAgentStep } from "../triggers/slack/agent-block.js";
 import type { SlackAgentOutcome } from "../triggers/slack/agent-block.js";
 import { slackReactGrant } from "../triggers/slack/react.js";
-import { continuationKey } from "../triggers/continuation.js";
+import { continuationKey, type Conversation } from "../triggers/continuation.js";
 import { DatabaseUnavailableError } from "../db/errors.js";
 import { earlierDeadline, hardDeadlinePassed } from "../db/hard-deadline.js";
 import type {
@@ -113,8 +113,17 @@ export interface DurableWorkflowEngineOptions {
   onWorkflowRunAccepted?: (run: AcceptedTriggerRunRecord) => Promise<JsonValue | null | void>;
   onWorkflowRunStarted?: (run: AcceptedTriggerRunRecord) => Promise<JsonValue | null | void>;
   onWorkflowRunTerminal?: (run: TriggerRunRecord) => Promise<JsonValue | null | void>;
-  /** Posts a Slack reply without launching an agent. */
-  postSlackMessage?: (outputContext: unknown, content: string) => Promise<void>;
+  /**
+   * Posts a Slack reply without launching an agent.
+   *
+   * With `newThread: true` it posts a new top-level message in the context channel
+   * and returns its timestamp, so the run can move into that thread.
+   */
+  postSlackMessage?: (
+    outputContext: unknown,
+    content: string,
+    options?: { newThread?: boolean },
+  ) => Promise<string | void>;
   /**
    * Applies one outcome reaction without launching an agent.
    *
@@ -634,7 +643,32 @@ export class DurableWorkflowEngine {
     }
     try {
       const content = renderExpressionTemplate(notice.text, context);
-      await post(run.outputContext, content);
+      if (notice.newThread === true) {
+        const target = slackNoticeTarget(run.outputContext);
+        if (target === undefined) {
+          await this.failStaticStep(
+            database,
+            run,
+            step.id,
+            "notice new_thread requires a Slack run",
+          );
+          return;
+        }
+        const threadTs = await post(run.outputContext, content, { newThread: true });
+        if (typeof threadTs !== "string" || threadTs.length === 0) {
+          throw new Error("Slack did not return the new thread message ts");
+        }
+        const movedContext = { ...target.context, threadTs, messageTs: threadTs };
+        const movedConversation = moveSlackConversation(
+          run.conversation,
+          target.teamId,
+          target.channelId,
+          threadTs,
+        );
+        await database.updateTriggerRunOutputContext(run.id, movedContext, movedConversation);
+      } else {
+        await post(run.outputContext, content);
+      }
       await database.succeedWorkflowStep(run.id, step.id, { sent: true }, this.now());
     } catch (error) {
       const reason = error instanceof Error ? error.message : "slack notice failed";
@@ -1583,6 +1617,73 @@ function workflowContext(
     values,
     burst: run.burst,
   };
+}
+
+/**
+ * Slack context a new-thread notice can post in and move the run to.
+ *
+ * @param outputContext - Output context stored on the run
+ * @returns The context record plus its team and channel, or undefined for a non-Slack run
+ */
+function slackNoticeTarget(outputContext: unknown):
+  | {
+      context: Record<string, unknown>;
+      teamId: string;
+      channelId: string;
+    }
+  | undefined {
+  if (!isRecord(outputContext)) return undefined;
+  if (outputContext["provider"] !== "slack") return undefined;
+  const organizationId = outputContext["organizationId"];
+  const teamId = outputContext["teamId"];
+  const channelId = outputContext["channelId"];
+  if (
+    typeof organizationId !== "string" ||
+    organizationId.length === 0 ||
+    typeof teamId !== "string" ||
+    teamId.length === 0 ||
+    typeof channelId !== "string" ||
+    channelId.length === 0
+  ) {
+    return undefined;
+  }
+  return { context: outputContext, teamId, channelId };
+}
+
+/**
+ * Moves a Slack thread conversation to the new thread root.
+ *
+ * Reaction conversations and direct messages keep theirs. Any other conversation
+ * shape is left alone.
+ *
+ * @param conversation - Conversation stored on the run
+ * @param teamId - Slack team of the run
+ * @param channelId - Slack channel of the run
+ * @param threadTs - Root timestamp of the new thread
+ * @returns The moved conversation, or the original when it does not move
+ */
+function moveSlackConversation(
+  conversation: Conversation | null,
+  teamId: string,
+  channelId: string,
+  threadTs: string,
+): Conversation | null {
+  if (conversation === null) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(conversation.key);
+  } catch {
+    return conversation;
+  }
+  if (!Array.isArray(parsed) || parsed.length !== 4) return conversation;
+  const provider: unknown = parsed[0];
+  const team: unknown = parsed[1];
+  const channel: unknown = parsed[2];
+  const scope: unknown = parsed[3];
+  if (provider !== "slack" || team !== teamId || channel !== channelId) return conversation;
+  // A direct message keys by channel, so every message stays in the same conversation.
+  if (scope === channelId) return conversation;
+  return { ...conversation, key: JSON.stringify(["slack", teamId, channelId, threadTs]) };
 }
 
 function stepUsesTriggerContext(

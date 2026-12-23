@@ -1430,6 +1430,12 @@ export interface Database {
     runId: string,
   ): Promise<ProjectActivityRunRecord | undefined>;
   updateTriggerRunValues(triggerRunId: string, values: unknown): Promise<TriggerRunRecord>;
+  /** Moves a run's output context and conversation, such as after a Slack notice opens a new thread. */
+  updateTriggerRunOutputContext(
+    triggerRunId: string,
+    outputContext: unknown,
+    conversation: import("../triggers/continuation.js").Conversation | null,
+  ): Promise<TriggerRunRecord>;
   findWorkflowStepRunById(id: string): Promise<WorkflowStepRunRecord | undefined>;
   findWorkflowStepRunByTriggerRun(triggerRunId: string): Promise<WorkflowStepRunRecord | undefined>;
   listWorkflowStepRunsForTriggerRun(triggerRunId: string): Promise<WorkflowStepRunRecord[]>;
