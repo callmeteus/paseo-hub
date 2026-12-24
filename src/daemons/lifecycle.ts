@@ -34,8 +34,10 @@ import {
   integrationRequestFailureReason,
 } from "../failures/integration-request.js";
 import {
+  pauseSlackAgentTurn,
   preemptSlackAgentRunEnd,
   projectSlackAgentTimeline,
+  resumeSlackAgentTurn,
   slackAgentRunTargetFromContexts,
 } from "../triggers/slack/agent-surface.js";
 import { executionFeatureValues, type TriggerProvider } from "../triggers/index.js";
@@ -828,6 +830,24 @@ export class DaemonDispatchLifecycle {
     }
   }
 
+  /**
+   * Keeps the Slack stop button on only while the agent works a turn.
+   *
+   * A run held open for a follow-up outlives the turn that answered. Without this the button
+   * spins until the idle timeout ends the run.
+   */
+  private async markSlackAgentTurn(executionId: string, state: "idle" | "working"): Promise<void> {
+    const execution = await this.options.database.findAgentExecutionById(executionId);
+    if (execution === undefined || execution.status !== "running") return;
+    const target = slackAgentRunTargetFromContexts(execution);
+    if (target === undefined) return;
+    try {
+      await (state === "idle" ? pauseSlackAgentTurn(target) : resumeSlackAgentTurn(target));
+    } catch (error) {
+      this.report(error, "daemon.slack.agent.turn", { executionId });
+    }
+  }
+
   async handleAgentStreamEvent(
     executionId: string,
     event: DaemonAgentStreamEvent,
@@ -854,10 +874,14 @@ export class DaemonDispatchLifecycle {
       case "turn_completed":
       case "turn_canceled":
         await this.refreshAgentIdleDeadline(executionId, observedAt);
+        await this.markSlackAgentTurn(executionId, "idle");
+        return;
+      case "turn_started":
+        await this.refreshAgentIdleDeadline(executionId, observedAt);
+        await this.markSlackAgentTurn(executionId, "working");
         return;
       case "permission_requested":
       case "permission_resolved":
-      case "turn_started":
       case "attention_required":
         await this.refreshAgentIdleDeadline(executionId, observedAt);
         return;

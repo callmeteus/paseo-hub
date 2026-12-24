@@ -9,7 +9,9 @@ import {
   finishSlackAgentRun,
   projectSlackAgentTimeline,
   noteSlackAgentSessionStopped,
+  pauseSlackAgentTurn,
   resetSlackAgentSurfaceForTests,
+  resumeSlackAgentTurn,
   setSlackAgentClockForTests,
   setSlackAgentSessionStopHandler,
   SlackAgentSurfaceError,
@@ -584,6 +586,38 @@ describe("Slack agent surface", () => {
       const statuses = calls.filter((call) => call.method === "status");
       assert.equal(statuses.length, opening + 1);
       assert.equal(statuses.at(-1)?.input.status, "processing");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops the stop button while a finished turn waits for a follow-up, and brings it back on the next turn", async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, calls } = surfaceClient();
+      bindSlackAgentClient(client);
+      const target = runTarget({ display: "timeline" });
+      assert.equal(await beginSlackAgentRun(client, target), "agent");
+
+      // The agent answered and went idle. The run stays open for 45 minutes of follow-up.
+      await pauseSlackAgentTurn(target);
+      assert.equal(lastCall(calls, "status")?.input.status, "active");
+      const paused = calls.filter((call) => call.method === "status").length;
+      await vi.advanceTimersByTimeAsync(10 * MINUTE);
+      assert.equal(calls.filter((call) => call.method === "status").length, paused);
+
+      // A follow-up in the same run starts another turn.
+      await resumeSlackAgentTurn(target);
+      assert.equal(lastCall(calls, "status")?.input.status, "processing");
+      const resumed = calls.filter((call) => call.method === "status").length;
+      await vi.advanceTimersByTimeAsync(MINUTE + 1);
+      assert.equal(calls.filter((call) => call.method === "status").length, resumed + 1);
+
+      await finishSlackAgentRun(client, target, "success");
+      assert.equal(lastCall(calls, "status")?.input.status, "suspended");
+      // A late turn start after the run ended never brings the button back.
+      await resumeSlackAgentTurn(target);
+      assert.equal(lastCall(calls, "status")?.input.status, "suspended");
     } finally {
       vi.useRealTimers();
     }

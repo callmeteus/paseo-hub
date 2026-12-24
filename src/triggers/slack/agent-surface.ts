@@ -284,6 +284,11 @@ interface ThreadBook {
    * restarted mid-run), and it is treated as working.
    */
   turnActive: boolean | undefined;
+  /**
+   * The agent finished a turn while its run stays open for a follow-up. The next turn of the
+   * same run puts the working status back; nothing else may.
+   */
+  idlePaused: boolean;
   /** The card the last run of this thread left, which the next run reopens. */
   lastStream: ExecutionStream | undefined;
 }
@@ -450,6 +455,7 @@ export async function beginSlackAgentRun(
   if (book.fallback) return "fallback";
   // A wake or a resume starts a turn again, so the stop button comes back with it.
   book.turnActive = true;
+  book.idlePaused = false;
   const api = agentApi(client);
   if (api === undefined) {
     book.fallback = true;
@@ -511,6 +517,48 @@ export function preemptSlackAgentRunEnd(target: SlackAgentRunTarget | undefined)
   if (book === undefined) return;
   book.turnActive = false;
   stopProcessingHeartbeat(book);
+}
+
+/**
+ * Takes the working status and its stop button off when the agent ends a turn.
+ *
+ * A run with a follow-up window (`continuation`, `idle_timeout`) stays open after the agent
+ * answers, sometimes for most of an hour. Nobody is working in that window, so the stop button
+ * must not spin. The card stays open; the run's end still closes it.
+ *
+ * @param target - Channel and thread of the run whose agent went idle
+ */
+export async function pauseSlackAgentTurn(target: SlackAgentRunTarget | undefined): Promise<void> {
+  if (target === undefined) return;
+  const book = threads.get(threadKey(target));
+  if (book === undefined || book.fallback || book.turnActive === false) return;
+  book.turnActive = false;
+  book.idlePaused = true;
+  stopProcessingHeartbeat(book);
+  const api = boundClient === undefined ? undefined : agentApi(boundClient);
+  if (api === undefined) return;
+  await settleIdleSession(api, book, target);
+}
+
+/**
+ * Puts the working status back when the agent of a paused run starts another turn.
+ *
+ * @param target - Channel and thread of the run whose agent started working again
+ */
+export async function resumeSlackAgentTurn(target: SlackAgentRunTarget | undefined): Promise<void> {
+  if (target === undefined) return;
+  const book = threads.get(threadKey(target));
+  if (book === undefined || !book.idlePaused || book.fallback) return;
+  const api = boundClient === undefined ? undefined : agentApi(boundClient);
+  book.idlePaused = false;
+  book.turnActive = true;
+  if (api === undefined) return;
+  try {
+    await refreshProcessing(api, book, target);
+  } catch (error) {
+    reportSlackFailure(error, "slack.agent.session.resume", target);
+  }
+  startProcessingHeartbeat(api, book, target);
 }
 
 /**
@@ -584,7 +632,10 @@ export async function finishSlackAgentRun(
   forgetSlackReplies(threadKey(target));
   // Nothing may renew the indicator after this point either.
   stopProcessingHeartbeat(book);
-  if (book !== undefined) book.turnActive = false;
+  if (book !== undefined) {
+    book.turnActive = false;
+    book.idlePaused = false;
+  }
   if (book?.fallback === true) {
     if (kind === "failure") throw new Error("Slack agent surface is unavailable");
     return;
@@ -2735,6 +2786,7 @@ function bookFor(target: SlackAgentRunTarget): ThreadBook {
     codeChannelSkipped: false,
     heartbeat: undefined,
     turnActive: undefined,
+    idlePaused: false,
     lastStream: undefined,
   };
   threads.set(key, created);

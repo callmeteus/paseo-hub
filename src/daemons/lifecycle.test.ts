@@ -19,6 +19,13 @@ import type { DaemonRecord } from "../db/types.js";
 import { createLogger, serializeError } from "../logger.js";
 import { MAX_EXPLICIT_AGENT_TITLE_CHARS } from "@getpaseo/protocol/agent-title-limits";
 import { assertOneFailure, FailureLogStream } from "../test-utils/failure-logs.js";
+import {
+  beginSlackAgentRun,
+  bindSlackAgentClient,
+  resetSlackAgentSurfaceForTests,
+  slackAgentRunTargetFromContexts,
+} from "../triggers/slack/agent-surface.js";
+import type { SlackBotClient } from "../triggers/slack/client.js";
 
 const DAEMON_ID = "daemon-ack-test";
 const AGENT_ID = "agent-ack-test";
@@ -635,6 +642,83 @@ function silentRetryIntent(): LaunchMachineIntent {
     hubConfig: {},
   };
 }
+
+describe("Slack stop button between turns", () => {
+  it("takes the stop button off when the agent finishes a turn of a run held for a follow-up", async () => {
+    resetSlackAgentSurfaceForTests();
+    const database = createMemoryDatabase();
+    const executionId = "00000000-0000-4000-8000-0000000000f6";
+    const place = { teamId: "T1", channelId: "C096V21TE0K", threadTs: "1798092117.331049" };
+    await database.insertAgentExecution({
+      id: executionId,
+      organizationId: "org-turn",
+      projectId: "project-turn",
+      machineId: null,
+      daemonId: DAEMON_ID,
+      triggerContext: {
+        provider: "slack",
+        event: { slack: { trigger_message: { author: { id: "U1" } } } },
+        target: { provider: "slack", organizationId: "org-turn", ...place },
+      },
+      outputContext: {
+        provider: "slack",
+        organizationId: "org-turn",
+        ...place,
+        messageTs: place.threadTs,
+        slackAgent: { display: "timeline", session_title: "Monitoramento" },
+      },
+      configurationRevisionId: "revision-turn",
+    });
+    await database.attachAgentToExecution(executionId, DAEMON_ID, AGENT_ID);
+    await database.transitionAgentExecution(executionId, "running");
+    const statuses: string[] = [];
+    const client: SlackBotClient = {
+      sendMessage: () => Promise.resolve({ ok: true, ts: "1.5" }),
+      addReaction: () => Promise.resolve(),
+      removeReaction: () => Promise.resolve(),
+      setAgentSessionStatus: (input) => {
+        statuses.push(input.status);
+        return Promise.resolve({ ok: true });
+      },
+      renameAgentSession: () => Promise.resolve({ ok: true }),
+      startAgentStream: () => Promise.resolve({ ok: true, ts: "1.2" }),
+      appendAgentStream: () => Promise.resolve({ ok: true }),
+      stopAgentStream: () => Promise.resolve({ ok: true }),
+      setSuggestedPrompts: () => Promise.resolve({ ok: true }),
+    };
+    bindSlackAgentClient(client);
+    const execution = await database.findAgentExecutionById(executionId);
+    const target = execution === undefined ? undefined : slackAgentRunTargetFromContexts(execution);
+    if (target === undefined) throw new Error("expected a Slack agent target");
+    assert.equal(await beginSlackAgentRun(client, target), "agent");
+    assert.deepEqual(statuses, ["processing"]);
+    const lifecycle = createDaemonDispatchLifecycle({
+      database,
+      publicBaseUrl: "http://hub.test",
+      completionTokenSecret: "test-secret",
+      connectionForDaemon: () => undefined,
+    });
+
+    // The agent answered with hub_reply and never called finish: the run waits 45 minutes.
+    await lifecycle.handleAgentStreamEvent(
+      executionId,
+      { type: "turn_completed", provider: "opencode" },
+      new Date("2026-12-24T06:15:14Z"),
+    );
+    assert.equal((await database.findAgentExecutionById(executionId))?.status, "running");
+    assert.equal(statuses.at(-1), "active");
+
+    // A follow-up in the same run starts another turn, and the button comes back.
+    await lifecycle.handleAgentStreamEvent(
+      executionId,
+      { type: "turn_started", provider: "opencode" },
+      new Date("2026-12-24T06:20:00Z"),
+    );
+    assert.equal(statuses.at(-1), "processing");
+    await lifecycle.stop();
+    resetSlackAgentSurfaceForTests();
+  });
+});
 
 describe("silent first response", () => {
   const executionId = "00000000-0000-4000-8000-0000000000f5";

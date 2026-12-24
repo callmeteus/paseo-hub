@@ -517,6 +517,63 @@ describe("Slack Phase 1 trigger provider", () => {
     assert.deepEqual(client.statuses, []);
   });
 
+  it("closes a step's session in the thread a new-thread notice moved the run to", async () => {
+    resetSlackAgentSurfaceForTests();
+    const database = createMemoryDatabase();
+    const base = configuration();
+    const trigger = base.triggers[0]!;
+    const step = trigger.steps[0]!;
+    const { project, revision, store } = await createActiveProjectConfiguration(
+      database,
+      {
+        ...base,
+        triggers: [
+          {
+            ...trigger,
+            steps: [
+              {
+                ...step,
+                id: "rajada",
+                if: "${{ paseo.burst }}",
+                slack_agent: { display: "timeline", session_title: "Rajada" },
+              },
+            ],
+          },
+        ],
+      },
+      { organizationId: "org-1" },
+    );
+    const client = new RecordingSlackClient();
+    const provider = createSlackTriggerProvider({
+      configurationStoreForProject: () => store,
+      botUserIdForWorkspace: () => Promise.resolve("UBOT"),
+      client,
+    });
+    const match = (await provider.match(external(project.id, revision.id)))[0];
+    if (!isAcceptedTriggerProviderMatch(match)) throw new Error("expected accepted match");
+    assert.equal(match.outputContext.slackAgent, undefined);
+    // The notice posted a new top-level message and moved the run's output there.
+    const movedThreadTs = "1798086160.861869";
+    assert.notEqual(match.triggerContext.target.threadTs, movedThreadTs);
+    const runOutput = { ...match.outputContext, threadTs: movedThreadTs };
+    const stepOutput = {
+      ...runOutput,
+      slackAgent: { display: "timeline" as const, session_title: "Rajada" },
+    };
+
+    await provider.onAgentExecutionStarted?.(match.triggerContext, stepOutput);
+    assert.deepEqual(client.agentSessionThreads, [movedThreadTs]);
+    assert.equal(client.agentSessions.at(-1)?.status, "processing");
+
+    // The run ends with the run's own output context, which carries no slack_agent block.
+    await provider.onAgentExecutionCompleted?.(match.triggerContext, runOutput, {
+      status: "succeeded",
+    });
+
+    assert.equal(client.agentSessionThreads.at(-1), movedThreadTs);
+    assert.equal(client.agentSessions.at(-1)?.status, "suspended");
+  });
+
   it("keeps the legacy status when the agent session API refuses the token", async () => {
     resetSlackAgentSurfaceForTests();
     const database = createMemoryDatabase();
@@ -2334,6 +2391,8 @@ class RecordingSlackClient implements SlackBotClient {
   visible = new Map<string, Set<string>>();
   statuses: Array<{ channelId: string; threadTs: string; status: string }> = [];
   agentSessions: Array<{ status: string; title?: string | undefined }> = [];
+  /** Thread of each `agentSessions` call, in the same order. */
+  agentSessionThreads: Array<string | undefined> = [];
   messages: Array<{
     organizationId: string;
     teamId: string;
@@ -2375,11 +2434,16 @@ class RecordingSlackClient implements SlackBotClient {
     return Promise.resolve();
   }
 
-  setAgentSessionStatus(input: { status: string; title?: string | undefined }): Promise<{
+  setAgentSessionStatus(input: {
+    status: string;
+    title?: string | undefined;
+    threadTs?: string | undefined;
+  }): Promise<{
     ok: boolean;
     error?: string;
   }> {
     this.agentSessions.push({ status: input.status, title: input.title });
+    this.agentSessionThreads.push(input.threadTs);
     if (this.options.agentStatusError !== undefined) {
       return Promise.resolve({ ok: false, error: this.options.agentStatusError });
     }

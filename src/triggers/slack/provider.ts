@@ -1500,14 +1500,12 @@ async function finishSlackAgentLifecycle(
   failureReason?: string,
 ): Promise<void> {
   // A reaction run never opens a session. The one open in that thread belongs to another run.
+  // A step that owns the session opened it where the run's output points, and a new-thread
+  // notice moves that output off the trigger thread, so the output thread is looked up first.
   const openBook =
     context.event.slack.reaction === undefined
-      ? slackAgentTargetFromOpenBook({
-          organizationId: context.target.organizationId,
-          teamId: context.target.teamId,
-          channelId: context.target.channelId,
-          threadTs: context.target.threadTs,
-        })
+      ? (openBookAt(context.target.organizationId, outputContext) ??
+        openBookAt(context.target.organizationId, context.target))
       : undefined;
   const target = slackAgentTarget(context, outputContext) ?? openBook;
   if (target === undefined || slackAgentRunFellBack(target)) {
@@ -1524,6 +1522,19 @@ async function finishSlackAgentLifecycle(
     );
     if (kind === "failure") await publishAssistantStatus(client, context, "", outputContext);
   }
+}
+
+function openBookAt(
+  organizationId: string,
+  place: { teamId: string; channelId: string; threadTs: string } | undefined,
+): SlackAgentRunTarget | undefined {
+  if (place === undefined) return undefined;
+  return slackAgentTargetFromOpenBook({
+    organizationId,
+    teamId: place.teamId,
+    channelId: place.channelId,
+    threadTs: place.threadTs,
+  });
 }
 
 function missingAgentSession(reason: string): boolean {
