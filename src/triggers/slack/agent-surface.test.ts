@@ -1070,6 +1070,29 @@ describe("Slack agent surface", () => {
     );
   });
 
+  it("lets the next run of a thread draw its card after the person stopped an earlier run", async () => {
+    const { client, calls } = surfaceClient();
+    bindSlackAgentClient(client);
+    await runTool(client, "slack.agent.stage", {
+      id: "read",
+      title: "Reading",
+      status: "in_progress",
+    });
+    await noteSlackAgentSessionStopped({ teamId: "T1", channelId: "C1", threadTs: "1.1" });
+
+    // The person writes in the same thread again, which starts a new run there.
+    assert.equal(await beginSlackAgentRun(client, runTarget({ display: "plan" })), "agent");
+    await runTool(
+      client,
+      "slack.agent.stage",
+      { id: "fix", title: "Fixing", status: "in_progress" },
+      context({ display: "plan" }),
+      { executionId: "exec-2" },
+    );
+
+    assert.equal(calls.filter((call) => call.method === "start").length, 2);
+  });
+
   it("falls back when the session cannot be created", async () => {
     const { client } = surfaceClient({ statusError: "missing_scope" });
     const target = runTarget({ display: "plan" });

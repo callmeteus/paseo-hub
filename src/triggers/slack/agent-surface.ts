@@ -451,6 +451,9 @@ export async function beginSlackAgentRun(
   client: SlackBotClient,
   target: SlackAgentRunTarget,
 ): Promise<"agent" | "fallback"> {
+  // A stop ends the runs that were working when the person pressed it. A run that starts
+  // afterwards in the same thread is a new request, so the stop must not refuse its card.
+  stoppedThreads.delete(threadKey(target));
   const book = bookFor(target);
   if (book.fallback) return "fallback";
   // A wake or a resume starts a turn again, so the stop button comes back with it.
